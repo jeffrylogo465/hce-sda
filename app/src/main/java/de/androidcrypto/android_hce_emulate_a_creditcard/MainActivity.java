@@ -674,17 +674,6 @@ public class MainActivity extends AppCompatActivity {
         return "AMEX".equals(net) || "VISA".equals(net) ? "1" : "0";
     }
 
-    /**
-     * The profile's own CID default. 80 is an ARQC, 40 is a TC.
-     *
-     * 40 everywhere but Amex: a TC is approved offline and never verified, so
-     * a card with no real issuer key still gets a receipt. Amex keeps 80
-     * because its MSD path is script-driven and the script supplies the AC.
-     */
-    private static String cidDefault(String net) {
-        return "AMEX".equals(net) ? "80" : "40";
-    }
-
     private static String[] knownFor(String pan) {
         if (pan == null) return null;
         for (String[] k : KNOWN) if (k[0].equals(pan)) return k;
@@ -847,13 +836,25 @@ public class MainActivity extends AppCompatActivity {
      * gets the expiry and service defaults, and no DD, because the CSC is on the
      * plastic and cannot be derived from the number.
      *
-     * AIP, MSD AND CID ARE CARD SHAPE, NOT NETWORK KEY MATERIAL. They are only
-     * written when the network actually changed, or when the selector is not
-     * pinned and the box is still untouched. Comparing against empty alone is
-     * not enough - bindCard() pre-fills all three, so an isEmpty() gate would be
-     * dead on every rebind. Comparing against the previous network's own default
-     * catches a field the user has not moved, and leaves a hand-set 0800 / 0 /
-     * empty alone.
+     * AID, AIP, IAD AND CID ARE NO LONGER SEEDED HERE AT ALL (nor in
+     * bindCard() - see that method's own note). An empty box now simply
+     * stays empty: aidFor(), the gpo() builder's own AIP fallback,
+     * defaultIad() and gpoCidFor()'s ladder already have a sensible answer
+     * for "no box value," and a box full of the profile's own placeholder
+     * the moment a PAN is typed looked like a real, hand-set value with
+     * nothing behind it. None of those read paths changed.
+     *
+     * MSD IS STILL CARD SHAPE, NOT NETWORK KEY MATERIAL, and is still
+     * seeded - unlike the four above, an empty "msd" box and a "0" one are
+     * NOT equivalent at read time for every profile (see this change's own
+     * commit message on the SCRIPT box for exactly that asymmetry), so
+     * leaving it unseeded here is not safe the way it is for AID/AIP/IAD/
+     * CID. It is only written when the network actually changed, or when
+     * the selector is not pinned and the box still holds the previous
+     * network's own default - bindCard() still pre-fills it, so comparing
+     * against empty alone would be dead on every rebind, and comparing
+     * against the previous network's default catches a field the user has
+     * not moved while leaving a hand-set value alone.
      *
      * THE PIN IS THE STRONGER GATE. onSave() no longer runs maybeProfile() at
      * all (FIX: it used to, and a save walked an EMV card back to 1880 / MSD 1 /
@@ -875,21 +876,22 @@ public class MainActivity extends AppCompatActivity {
         boolean newNet = !net.equals(prevNet);
         appliedProfile = net;
 
-        String[] prev = prevNet.isEmpty() ? null : profileFields(prevNet);
-        String prevAip = prev == null ? "" : prev[2];
-        String prevMsd = prev == null ? "" : msdDefault(prevNet);
-        String prevCid = prev == null ? "" : cidDefault(prevNet);
+        String prevMsd = prevNet.isEmpty() ? "" : msdDefault(prevNet);
 
         boolean shape = newNet || !profilePinned();
 
+        // AID/AIP/IAD/CID are no longer seeded with the profile's own
+        // placeholder values here - an empty box now simply stays empty
+        // and falls through to the read-path default that already exists
+        // for each (aidFor() -> prof.defaultAid(), the gpo() builder's own
+        // hexBox("aip", DEFAULT_AIP) / msd masking, defaultIad(), and
+        // gpoCidFor()'s own ladder when the "cid" box has no two-hex-digit
+        // override). None of those read paths changed - see this commit's
+        // own message for why that is the point.
         binding = true;
         etLabel.setText(f[0]);
-        etAid.setText(f[1]);
-        if (shape && (t(etAip).isEmpty() || t(etAip).equalsIgnoreCase(prevAip))) etAip.setText(f[2]);
-        if (newNet || t(etIad).isEmpty()) etIad.setText(f[3]);
         if (newNet || t(etAtc).isEmpty()) etAtc.setText(f[4]);
         if (shape && (t(etMsd).isEmpty() || t(etMsd).equals(prevMsd))) etMsd.setText(msdDefault(net));
-        if (shape && (t(etCid).isEmpty() || t(etCid).equalsIgnoreCase(prevCid))) etCid.setText(cidDefault(net));
         if (newNet) { aflDirty = false; etAfl.setText(""); }
         if (prefs.getString(key(current, "script"), "").trim().isEmpty()) etScript.setText("");
 
@@ -1852,10 +1854,12 @@ public class MainActivity extends AppCompatActivity {
         aipDirty = false;
         aflDirty = false;
 
-        // The fallbacks have to come from the profile, not from a constant. The
-        // untouched test in applyProfile() compares against the network's own
-        // default, so a Visa card whose AIP fell back to a hardcoded 1880 would
-        // read as hand-set and never be corrected to 5800.
+        // net0/pf0 are still needed below for etMsd's own default - AID,
+        // AIP, IAD and CID no longer fall back to a profile placeholder
+        // here at all (see applyProfile()'s own doc on why); an absent
+        // pref now simply means an empty box, falling through at read
+        // time to aidFor()/the gpo() builder/defaultIad()/gpoCidFor()
+        // exactly as it already did whenever a box was emptied by hand.
         String net0 = profileFor(digits(prefs.getString(key(i, "pan"), "")));
         String[] pf0 = net0.isEmpty() ? null : profileFields(net0);
 
@@ -1867,10 +1871,9 @@ public class MainActivity extends AppCompatActivity {
         etDiscretionary.setText(prefs.getString(key(i, "discretionary"), ""));
         etTrack2.setText(prefs.getString(key(i, "track2"), ""));
         etAid.setText(prefs.getString(key(i, "aid"), ""));
-        etAip.setText(prefs.getString(key(i, "aip"), pf0 == null ? "1880" : pf0[2]));
+        etAip.setText(prefs.getString(key(i, "aip"), ""));
         etAfl.setText(prefs.getString(key(i, "afl"), ""));
-        etCid.setText(prefs.getString(key(i, "cid"),
-                pf0 == null ? "" : cidDefault(net0)));
+        etCid.setText(prefs.getString(key(i, "cid"), ""));
         etAtc.setText(prefs.getString(key(i, "atc"), "001B"));
         etArqc.setText(prefs.getString(key(i, "arqc"), ""));
         etIad.setText(prefs.getString(key(i, "iad"), ""));

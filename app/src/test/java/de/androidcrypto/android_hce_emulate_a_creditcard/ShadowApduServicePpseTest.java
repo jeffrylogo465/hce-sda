@@ -615,6 +615,43 @@ public class ShadowApduServicePpseTest {
     }
 
     /**
+     * PROVES "empty" EQUALS "disarmed" FOR MASTERCARD, rather than assuming
+     * it - the test just above already runs with an untouched (empty)
+     * "card0_script" pref, which this one makes the point of explicitly,
+     * because the equivalence is not obvious from useScript()/scriptMatch()
+     * alone: an empty script box still falls through to profileScript()'s
+     * own canned line (prof.gpo(...)), and scriptMatch() matches by COMMAND
+     * PREFIX ("80A80000", CLA/INS/P1/P2 only - see its own doc), so that
+     * canned line still "matches" the real GPO command regardless of Lc or
+     * PDOL data. For Mastercard specifically this is harmless: the matched
+     * line only has to look like a Mastercard GPO (format 77, no 9F26) for
+     * the mastercardShape branch to take over and REBUILD the body from
+     * mcMsdMode() wholesale - the canned line's own content never survives
+     * into what is actually served. (The same is NOT true for Visa/Amex,
+     * whose script-armed MSD shape is NOT rebuilt this way - see
+     * armMsdCard()'s own doc on why their msdScript() stamp stays seeded.)
+     *
+     * disableDefaultProfileScript() is deliberately NOT called here - using
+     * it would prove the comment-only-non-empty-string shape existing tests
+     * use to simulate "disarmed," not a genuinely empty box, which is
+     * exactly the distinction this test exists to pin.
+     */
+    @Test
+    public void emptyScriptBoxWithMsd1_stillReachesMastercardMsdGpo() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_script", "").commit();
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+
+        assertEquals("empty script + msd=1 must still serve mastercardMsdGpo()'s own shape",
+                "770A820200009404080101009000",
+                send("80A8000002830000"));
+    }
+
+    /**
      * mastercardMsdRecord(): SFI 1 rec 1, the record the GPO's AFL above
      * points to. Tag order is the paper's own, not this class's usual
      * tag-number order - 9F6C, 9F62, 9F63, 56, 9F64, 9F65, 9F66, 9F6B,

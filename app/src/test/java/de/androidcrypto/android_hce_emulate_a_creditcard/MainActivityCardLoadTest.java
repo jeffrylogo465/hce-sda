@@ -33,7 +33,7 @@ public class MainActivityCardLoadTest {
 
     private MainActivity activity;
     private EditText etTrack2, etPan, etExpiry, etService, etDiscretionary,
-            etAid, etAip, etAfl, etCid, etAtc, etMsd;
+            etAid, etAip, etAfl, etCid, etAtc, etMsd, etIad;
     private View rowMsdMode;
     private TextView tvMsdModeName, txtMsdLabel;
 
@@ -54,6 +54,7 @@ public class MainActivityCardLoadTest {
         etCid = activity.findViewById(R.id.etCid);
         etAtc = activity.findViewById(R.id.etAtc);
         etMsd = activity.findViewById(R.id.etMsd);
+        etIad = activity.findViewById(R.id.etIad);
         rowMsdMode = activity.findViewById(R.id.rowMsdMode);
         tvMsdModeName = activity.findViewById(R.id.tvMsdModeName);
         txtMsdLabel = activity.findViewById(R.id.txtMsdLabel);
@@ -77,12 +78,60 @@ public class MainActivityCardLoadTest {
      * block near onSave(), so the PPSE a terminal saw while the user was
      * still typing never led with the card's own AID. maybeProfile() now
      * mirrors that same aidFromPan()/brandFromPan() fallback live.
+     *
+     * This AID fill is the aidFromPan() FALLBACK path (profileFor() returns
+     * "" for this PAN, so applyProfile() never runs at all) - it is
+     * unaffected by the seed-time changes just below, which only touch
+     * applyProfile()'s own AID/AIP/IAD/CID writes for a network
+     * profileFor() DOES recognise.
      */
     @Test
     public void unrecognisedNetworkPan_stillLiveFillsAidWhileTyping() {
         type(etPan, "6011000000000004");
 
         assertEquals("A0000001523010", etAid.getText().toString().toUpperCase());
+    }
+
+    /**
+     * SEED-TIME ONLY: typing a bare, valid PAN (no paste, no block) runs
+     * seedFromPan() -> applyProfile() exactly as it always did, but AID,
+     * AIP, IAD and CID are no longer seeded with the profile's own
+     * placeholder the moment a network is recognised - the boxes stay
+     * empty, falling through at read time to aidFor()/the gpo() builder's
+     * own fallback/defaultIad()/gpoCidFor() exactly as they already did
+     * for a hand-emptied box (see applyProfile()'s own doc). ATC is
+     * explicitly NOT covered here - it is persisted state, not a hint,
+     * and keeps its existing seed.
+     */
+    @Test
+    public void freshMastercardPan_leavesAidAipIadCidBoxesEmpty() {
+        type(etPan, "5555555555554444");
+
+        assertEquals("", etAid.getText().toString());
+        assertEquals("", etAip.getText().toString());
+        assertEquals("", etIad.getText().toString());
+        assertEquals("", etCid.getText().toString());
+    }
+
+    /**
+     * Same proof for a different network (Visa, whose MSD default is "1"
+     * rather than Mastercard's "0") - AID/AIP/IAD/CID stay empty the same
+     * way regardless of network. etMsd itself is untouched by this change
+     * either way (MSD is deliberately not covered - see applyProfile()'s
+     * own doc on why it is not safe to leave unseeded the way the other
+     * four are) and is not asserted here at all, since its own seeding
+     * quirks (e.g. a blank-PAN "0" left by bindCard() not matching the
+     * shape guard's "previous network's own default" comparison on this
+     * first transition) are pre-existing and unrelated to this change.
+     */
+    @Test
+    public void freshVisaPan_leavesAidAipIadCidBoxesEmptyToo() {
+        type(etPan, "4111111111111111");
+
+        assertEquals("", etAid.getText().toString());
+        assertEquals("", etAip.getText().toString());
+        assertEquals("", etIad.getText().toString());
+        assertEquals("", etCid.getText().toString());
     }
 
     /** The task's own test: pasting a track 2 into the editor fills PAN/expiry/SC/discretionary. */
