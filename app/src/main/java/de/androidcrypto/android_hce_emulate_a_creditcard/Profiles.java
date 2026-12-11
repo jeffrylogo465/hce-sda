@@ -13,20 +13,20 @@ public final class Profiles {
 
     private static final String PPSE = "325041592E5359532E4444463031";
 
-    // Mastercard AIP 58 80. Byte 1: 0x80 RFU 0x40 SDA 0x20 DDA 0x10 CV
+    // Mastercard AIP 18 80. Byte 1: 0x80 RFU 0x40 SDA 0x20 DDA 0x10 CV
     // 0x08 TRM 0x04 issuer auth 0x02 on-device CVM 0x01 CDA.
-    // 0x58 = CV + TRM + SDA - no DDA, no CDA, no issuer auth, CDCVM comes
-    // from setCdcvm() on top. Byte 2 is 0x80, NOT 0x00: for Mastercard's
-    // own contactless kernel this bit is "EMV mode supported", and with it
-    // clear the kernel drops to its MSD-equivalent flow instead of EMV
-    // mode - which is exactly the 1A00-served (AIP byte1 CV+TRM+CDCVM,
-    // byte2 clear) configuration that stalled four taps running before
-    // the 9F6B/PAN register run ever reached GENERATE AC. That run's one
-    // receipted completion served 1A80 - byte 2 0x80 - but that 0x80 came
-    // from the "aip" box typed in for that tap, never from this constant;
-    // the default base other taps actually exercise was still 1800/byte2
-    // 0x00 under the box. This had never been fixed, only masked by
-    // whichever box was set at the time.
+    // 0x18 = CV + TRM - no SDA, no DDA, no CDA, no issuer auth, CDCVM comes
+    // from setCdcvm() on top (served byte 1A). Byte 2 is 0x80, NOT 0x00:
+    // for Mastercard's own contactless kernel this bit is "EMV mode
+    // supported", and with it clear the kernel drops to its MSD-equivalent
+    // flow instead of EMV mode - which is exactly the 1A00-served (AIP
+    // byte1 CV+TRM+CDCVM, byte2 clear) configuration that stalled four taps
+    // running before the 9F6B/PAN register run ever reached GENERATE AC.
+    // That run's one receipted completion served 1A80 - byte 2 0x80 - but
+    // that 0x80 came from the "aip" box typed in for that tap, never from
+    // this constant; the default base other taps actually exercise was
+    // still 1800/byte2 0x00 under the box. This had never been fixed, only
+    // masked by whichever box was set at the time.
     //
     // HISTORY: this was 1800 (no ODA bit at all, byte 2 0x00) through the
     // register tap that reached GENERATE AC and got a receipted DECLINE -
@@ -41,40 +41,42 @@ public final class Profiles {
     // kernel past an immediate no-CAM stop; that also stalled and was
     // reverted.
     //
-    // It briefly claimed DDA + CDA instead of SDA. A real Mastercard M/Chip
-    // card dump (a QA reader app's own bundled test-card script, decompiled
-    // from its .NET assembly) showed the actual shape a working card uses:
-    // AIP 5980 (SDA AND CDA both claimed, byte 2's EMV-mode bit set), 9F4A
-    // (SDA tag list) = 82, key material (CA index/issuer cert/issuer
-    // remainder) in a record the AFL does NOT flag for offline data
-    // authentication, and the SDA signature itself (tag 93, Signed Static
-    // Application Data) as its own static record - none of which this
-    // profile had. CDA is dropped from that picture on purpose: it needs a
-    // live per-transaction signature (9F4B in the GENERATE AC response)
-    // this profile cannot produce without a real ICC private key, and
-    // claiming it with nothing to back it is a protocol inconsistency a
-    // kernel may flag as something other than the plain "ODA attempted and
-    // failed" this cell is trying to isolate. SDA is the one method this
-    // profile can structurally approximate with placeholder-filled static
-    // data and no live signing math - see ShadowApduService.keyChainRecord()
-    // and syntheticRecord()'s 9F4A. The EMV-mode bit in byte 2 is not part
-    // of that ODA picture at all, but it is corrected here too - a card
-    // with no EMV-mode claim never reaches the ODA question in the first
-    // place, it just drops to MSD.
+    // It then briefly claimed SDA (5880, matching a real Mastercard M/Chip
+    // card dump's shape - see keyChainRecord()'s own doc) instead of either
+    // of the above, to get a real kernel past the no-CAM stop without
+    // claiming methods this profile cannot back at all. That did get a real
+    // kernel past GPO and into READ RECORD, but every SDA claim here is
+    // anchored at 8F=FA (keyChainRecord()'s CA public key index) - a CA
+    // index placeholder, not one any real terminal's CA store actually
+    // holds. No terminal can validate a certificate chain against a CA
+    // index it does not recognise, so claiming SDA here does not buy a
+    // completed ODA attempt; it buys a terminal that tries SDA, cannot find
+    // the CA key, and some kernels abort the transaction right there rather
+    // than falling through to GENERATE AC. That is a worse outcome than
+    // claiming no CAM at all: the 1800/no-ODA shape above reached GENERATE
+    // AC and a receipted (if declined) protocol completion, while the SDA
+    // claim risks never getting that far. SDA claimed with real key
+    // material to back it is still the right long-term shape for this
+    // profile (see AIP_VISA's own "documented later option" for the same
+    // idea applied to Visa) - it is just not safe to claim with nothing but
+    // a placeholder CA index behind it, so this constant goes back to
+    // claiming no CAM. Byte 2's 0x80 is unrelated to any of this and stays
+    // set - see the next paragraph.
     //
-    // EVERYTHING THIS CLAIMS IS STILL UNBACKED: no real CA/issuer key chain
-    // exists, so SDA will still fail verification - the acceptance bar for
-    // this cell is TVR byte 1 clearing (ODA attempted) on the next receipt,
-    // not an approval. Real key material is the next cell, not this one.
+    // 0x80 in byte 2 is NOT an ODA bit at all - it is Mastercard's own
+    // "EMV mode supported" bit, and a card that leaves it clear never
+    // reaches the ODA question in the first place; the kernel drops straight
+    // to its MSD-equivalent flow. That bit must stay set regardless of what
+    // byte 1 claims.
     //
     // mastercardGpoFromCard() does not run clearOdaKeepSda() over this
     // default base the way it still does over a typed "aip" box: that mask
     // exists to strip DDA/IssuerAuth/CDA from a captured or hand-typed claim
-    // this engine has no chain to back, and SDA alone has nothing in that
-    // mask to strip anyway. The boxed-AIP path (see
+    // this engine has no chain to back, and this base has nothing left in
+    // that mask to strip now that SDA is gone too. The boxed-AIP path (see
     // scriptedMastercardGpo_honoursATypedAipBox) is unaffected - it still
-    // gets the strip.
-    private static final String AIP_MC = "5880";
+    // gets the strip, and still has SDA to lose from it if the box sets it.
+    private static final String AIP_MC = "1880";
 
     // Visa 58 00. b8 is mag-stripe, b7 is qVSDC. 0x58 = qVSDC + CV + TRM.
     //

@@ -401,27 +401,28 @@ public class ShadowApduServicePpseTest {
      * disableDefaultProfileScript() here, unlike the synthetic-branch tests
      * above.
      *
-     * SDA IS CLAIMED NOW, DDA AND CDA ARE NOT. The register run that
-     * reached GENERATE AC with AIP_MC at 1800 (no ODA bit at all) got a
-     * printed receipt: DECLINED, TVR byte 1 = 80 (ODA not performed,
-     * because this card claimed none). That closed the GPO-stall question
-     * (9F6B was the other variable isolated there) and opened this one - a
-     * terminal that forces online when ODA is not performed cannot approve
-     * a dummy-key offline tap regardless of what else is right. A real
-     * Mastercard M/Chip card dump (a QA reader app's own bundled
-     * test-card script, decompiled from its .NET assembly) showed SDA,
-     * not DDA/CDA, is the method a working card actually backs here -
-     * AIP_MC is now 5880 (CV + TRM + SDA, byte 2 the EMV-mode bit 0x80 -
-     * NOT the 0x00 an earlier pass left it at: byte 2 clear makes
+     * NO ODA BIT IS CLAIMED. The register run that reached GENERATE AC with
+     * AIP_MC at 1800 (no ODA bit at all) got a printed receipt: DECLINED,
+     * TVR byte 1 = 80 (ODA not performed, because this card claimed none).
+     * That closed the GPO-stall question (9F6B was the other variable
+     * isolated there) and opened another one - a terminal that forces
+     * online when ODA is not performed cannot approve a dummy-key offline
+     * tap regardless of what else is right. AIP_MC briefly claimed SDA
+     * (5880, a real Mastercard M/Chip card dump's own shape) to try to fix
+     * that, but that SDA claim is anchored at keyChainRecord()'s 8F=FA, a
+     * CA index no real terminal holds - a kernel can abort on the
+     * unrecognised CA before GENERATE AC, which is worse than claiming no
+     * CAM at all. AIP_MC is back to 1880 (CV + TRM, byte 2 the EMV-mode bit
+     * 0x80 - NOT the 0x00 an earlier pass left it at: byte 2 clear makes
      * Mastercard's kernel drop to MSD regardless of byte 1, which is the
      * exact 1A00 configuration that stalled four taps running before the
      * register run that finally reached GENERATE AC). setCdcvm() still
-     * runs on top, so the served AIP is 5A80: byte 1 CV + TRM + SDA +
-     * CDCVM (0x5A), byte 2 the EMV-mode bit (0x80). CDA is deliberately
-     * not claimed - it needs a live per-transaction signature (9F4B in
-     * GENERATE AC) this profile cannot produce. See Profiles.AIP_MC's own
-     * doc for the full history and why this is a probe (no real SDA key
-     * chain backs it yet) rather than a working ODA claim.
+     * runs on top, so the served AIP is 1A80: byte 1 CV + TRM + CDCVM
+     * (0x1A), byte 2 the EMV-mode bit (0x80). TVR byte 1 is expected to
+     * clear 0x80 (ODA not performed) on the next receipt, same as the 1800
+     * register run, but this time reaching GENERATE AC rather than risking
+     * a CA-index abort at ODA. See Profiles.AIP_MC's own doc for the full
+     * history.
      *
      * 94 (AFL) is now TWO entries: 08010101 (SFI 1 rec 1, claimed for
      * offline data authentication, matching the SDA bit above) and
@@ -460,11 +461,11 @@ public class ShadowApduServicePpseTest {
 
         byte[] aip = Emv.findTag(body, 0x82);
         int b1 = aip[0] & 0xFF;
-        assertEquals("SDA bit (0x40) must now be claimed", 0x40, b1 & 0x40);
+        assertEquals("SDA bit (0x40) must stay clear - AIP_MC claims no CAM", 0, b1 & 0x40);
         assertEquals("DDA bit (0x20) must stay clear", 0, b1 & 0x20);
         assertEquals("CDA bit (0x01) must stay clear", 0, b1 & 0x01);
         assertEquals("CDCVM bit must be set", Emv.AIP_CDCVM, b1 & Emv.AIP_CDCVM);
-        assertEquals("0x5A - 0x58 (CV+TRM+SDA) plus the CDCVM bit", 0x5A, b1);
+        assertEquals("0x1A - 0x18 (CV+TRM) plus the CDCVM bit", 0x1A, b1);
 
         int b2 = aip[1] & 0xFF;
         assertEquals("byte 2 must be 0x80 - Mastercard's EMV-mode bit, or the kernel "
