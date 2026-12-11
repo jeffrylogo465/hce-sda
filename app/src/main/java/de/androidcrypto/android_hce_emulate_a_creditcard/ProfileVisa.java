@@ -19,10 +19,19 @@ import java.util.Locale;
  * a zero ARQC the CTQ's b6 goes online and the issuer declines. A Visa TC here
  * can never approve until a real MK-AC exists.
  *
- * msdAip() returns 1880 so the dump path can run this card as MSD instead: byte 1
- * 0x18 is CV + TRM with qVSDC dropped, byte 2 0x80 is the MSD bit. The default
- * mask would clear that bit, which is why it has to be supplied rather than
- * derived - under Visa the bit IS MSD, the opposite of Mastercard.
+ * msdAip() returns Profiles.AIP_MSD (00 00) so the dump path can run this card
+ * as MSD instead: claims nothing at all, qVSDC dropped along with CV/TRM. It
+ * has to be SUPPLIED rather than derived from the default mask - under Visa
+ * the MSD-selecting bit position (0x80 in byte 2) is the opposite polarity
+ * from Mastercard's (where 0x80 means EMV mode and MSD is the bit's absence),
+ * so the generic mask in ShadowApduService cannot do this profile's job.
+ *
+ * UNTESTED AGAINST A REAL TERMINAL as of the move to 00 00: the previous
+ * value (18 80 - CV+TRM, byte 2 the believed MSD bit) was itself never
+ * confirmed against a real Visa MSD tap either (see ProfileAmex's own doc on
+ * why MSD-vs-EMV is driven more by GPO response format than by one canonical
+ * bit across kernels) - 00 00 is "claim nothing," the same reasoning
+ * AIP_MC's own fix already proved out for the EMV path, now applied here too.
  */
 public final class ProfileVisa implements CardProfile {
 
@@ -41,7 +50,7 @@ public final class ProfileVisa implements CardProfile {
         return aid != null && aid.startsWith("A000000003");
     }
 
-    @Override public String msdAip() { return "1880"; }
+    @Override public String msdAip() { return Profiles.AIP_MSD; }
 
     /**
      * Bare 57 in a 70, CSC 3 digits (dCVV) at a fixed offset.

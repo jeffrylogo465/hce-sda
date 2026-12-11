@@ -7,18 +7,24 @@ import java.util.Locale;
  *
  * Mag-stripe mode is one COMPUTE CRYPTOGRAPHIC CHECKSUM exchange yielding a
  * dynamic CSC. There is no second GENERATE AC and no ARPC, which is why the AIP
- * claims nothing online: CV and TRM only.
+ * claims nothing online - now literally nothing at all, not even CV/TRM.
  *
- * AIP 1880: byte 1 0x18 is CV (0x10) + TRM (0x08), byte 2 0x80 is the MSD bit.
- * Byte 1 b8 is RFU under Visa and ExpressPay both - it is not a rung on the
- * ladder, whatever the older notes said. If 1880 is refused, the only live bits
- * left to vary are 0x10 and 0x08: 1080, then 0080.
+ * AIP Profiles.AIP_MSD (00 00): claims nothing in either byte. This replaces
+ * the former 1880 (byte 1 0x18 = CV + TRM, byte 2 0x80 = the believed MSD
+ * bit) - that value was never a verified spec value either (see below), and
+ * Amex has only this one mode, so unlike Mastercard/Visa this change reaches
+ * every Amex tap, not just an MSD-specific path. UNTESTED AGAINST A REAL
+ * TERMINAL as of this move - if an Amex tap drops at READ RECORD after this,
+ * 9F6B is the swap to try before reverting the AIP itself, not 57 (see
+ * msdRecord()'s own doc).
  *
- * THE AIP IS AN ASSUMPTION, not a verified spec value. Byte 2 b8 is *called* the
- * MSD bit here, but whether ExpressPay assigns it that meaning could not be
- * confirmed - across the contactless kernels, MSD-vs-EMV is driven more by the
- * GPO response format than by one canonical bit. 1880 is what the reference card
- * declares and Amex is mag-stripe by nature, so it stands.
+ * THE OLD AIP WAS ALSO AN ASSUMPTION, not a verified spec value. Byte 2 b8 was
+ * *called* the MSD bit here, but whether ExpressPay assigns it that meaning
+ * could not be confirmed - across the contactless kernels, MSD-vs-EMV is
+ * driven more by the GPO response format than by one canonical bit. 1880 was
+ * what the reference card declared; claiming nothing at all is the more
+ * defensible default now that AIP_MC's own fix proved out "claim nothing"
+ * for the EMV path, and Amex is mag-stripe by nature either way.
  *
  * THE BITMAPS ARE 9F62 AND 9F63, not the Mastercard 9F65/9F66/9F67. ExpressPay
  * uses PCVC3 to mark the CSC and PUNATC to mark the ATC, exactly as Kernel 2
@@ -59,8 +65,6 @@ public final class ProfileAmex implements CardProfile {
      *  built from the selectApp() label argument instead. */
     private static final String DEFAULT_LABEL = "AMEX Base 01";
 
-    private static final String AIP = "1880";
-
     /** CSC digits. Amex carries four, like Mastercard. */
     private static final int CSC_LEN = 4;
 
@@ -81,7 +85,7 @@ public final class ProfileAmex implements CardProfile {
 
     @Override public boolean msd() { return true; }
 
-    @Override public String msdAip() { return AIP; }
+    @Override public String msdAip() { return Profiles.AIP_MSD; }
 
     @Override public String defaultIad() { return ""; }
 
@@ -148,7 +152,7 @@ public final class ProfileAmex implements CardProfile {
     }
 
     @Override public String gpo(String atc, String arqc) {
-        return Profiles.gpoAmex(AIP, atc);
+        return Profiles.gpoAmex(Profiles.AIP_MSD, atc);
     }
 
     /**

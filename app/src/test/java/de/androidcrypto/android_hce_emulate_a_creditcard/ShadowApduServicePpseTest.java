@@ -538,11 +538,16 @@ public class ShadowApduServicePpseTest {
 
     /**
      * mastercardMsdGpo(), rebuilt to the paper's shape: format 2, not the
-     * first attempt's format 1 - 77 0A { 82 02 5840, 94 04 08 01 01 00 }.
+     * first attempt's format 1 - 77 0A { 82 02 0000, 94 04 08 01 01 00 }.
      * No 9F6B, no 9F6C here at all now - the AFL names SFI 1 rec 1
      * (mastercardMsdRecord(), not claimed for offline data authentication)
      * and the terminal reads it via READ RECORD; this was never the
      * single-round-trip exchange the first attempt assumed.
+     *
+     * AIP is now Profiles.AIP_MSD (00 00), not the former AIP_MC_MSD
+     * (58 40) - one shared "claim nothing" MSD constant across every
+     * network instead of a Mastercard-only literal. See that constant's
+     * own doc and mastercardMsdGpo()'s for why.
      */
     @Test
     public void mastercardMsdGpo_isFormat2WithAFLPointingAtSfi1Rec1_byteExact() {
@@ -552,7 +557,7 @@ public class ShadowApduServicePpseTest {
         send(SELECT_PPSE);
         send(SELECT_A0000000041010);
 
-        assertEquals("770A820258409404080101009000",
+        assertEquals("770A820200009404080101009000",
                 send("80A8000002830000"));
     }
 
