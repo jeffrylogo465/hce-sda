@@ -66,6 +66,25 @@ final class Prefs {
     private static final String FORCE_PLAIN = "store_plain";
 
     /**
+     * Set on whichever store get() is about to return, once the
+     * card<i>_aip==5880 rewrite below has run against it.
+     *
+     * A separate one-shot flag from MIGRATED on purpose: MIGRATED guards the
+     * shadow-to-encrypted-store copy and only ever runs inside the encrypted
+     * branch of get(), while this rewrite has to reach a slot's "aip" box no
+     * matter which store ends up live - encrypted, the forced-plaintext
+     * shadow, or the post-fallback shadow. Piggybacking on MIGRATED would
+     * skip the plaintext-only cases entirely.
+     */
+    private static final String AIP_MC_MIGRATED = "aip_mc_5880_migrated";
+
+    /** Profiles.AIP_MC's retired value - see its own doc for why. */
+    private static final String OLD_AIP_MC = "5880";
+
+    /** Profiles.AIP_MC's current value. */
+    private static final String NEW_AIP_MC = "1880";
+
+    /**
      * Keys the service reads through getString, whatever type they were stored
      * as.
      *
@@ -124,6 +143,7 @@ final class Prefs {
         if (forced) {
             cached = plain;
             encrypted = false;
+            migrateAipMcOnce(cached);
             return cached;
         }
 
@@ -147,10 +167,13 @@ final class Prefs {
             // From here on every write is mirrored. See Shadow.
             cached = new Shadow(app, enc, plain);
             encrypted = true;
+            migrateAipMcOnce(cached);
             return cached;
         } catch (Throwable t) {
             android.util.Log.w("Prefs", "encrypted store unusable, using the shadow", t);
-            return fallBack(app, plain, t);
+            SharedPreferences fb = fallBack(app, plain, t);
+            migrateAipMcOnce(fb);
+            return fb;
         }
     }
 
@@ -276,6 +299,56 @@ final class Prefs {
 
         e.putBoolean(MIGRATED, true);
         e.apply();
+    }
+
+    /**
+     * Rewrite every slot's own "aip" box off Profiles.AIP_MC's retired value,
+     * once, on whichever store get() is about to hand back.
+     *
+     * Profiles.AIP_MC itself moved from 5880 to 1880 (see its own doc for
+     * why - 5880's SDA claim is anchored at a CA index no real terminal
+     * holds, so a kernel can abort before GENERATE AC rather than reach it).
+     * A constant fix alone does not reach a card whose "aip" box was already
+     * saved as 5880, because mastercardGpoFromCard()'s isTypedBox path reads
+     * the box ahead of the constant and keeps whatever is in it - including
+     * the now-retired SDA claim this rewrite exists to clear out.
+     *
+     * Only an EXACT 5880 is touched. Anything else in the box - a typed
+     * probe value, a different capture, an already-1880 slot - is this
+     * card's own deliberate claim or a capture a user asked for, not a stale
+     * copy of the old constant, and is left alone.
+     *
+     * Shaped like migrateOnce(): a boolean guard key, read-check-return
+     * before doing any work, one editor, apply() not commit() for the same
+     * reason migrateOnce() uses apply() - this can run from the service's
+     * onCreate with a terminal already waiting on the first APDU.
+     *
+     * card_count is read directly, not through STRINGLY's getString-of-
+     * everything convention - it is an int everywhere else in this app (see
+     * STRINGLY's own doc) and the encrypted store carries it as one too.
+     */
+    private static void migrateAipMcOnce(SharedPreferences store) {
+        if (store == null) return;
+        try {
+            if (store.getBoolean(AIP_MC_MIGRATED, false)) return;
+
+            int count = store.getInt("card_count", 0);
+            SharedPreferences.Editor e = store.edit();
+            int touched = 0;
+            for (int i = 0; i < count; i++) {
+                String key = "card" + i + "_aip";
+                if (OLD_AIP_MC.equals(store.getString(key, null))) {
+                    e.putString(key, NEW_AIP_MC);
+                    touched++;
+                }
+            }
+            e.putBoolean(AIP_MC_MIGRATED, true);
+            e.apply();
+            android.util.Log.i("Prefs",
+                    "aip_mc migration rewrote " + touched + " of " + count + " slot(s)");
+        } catch (Throwable t) {
+            android.util.Log.w("Prefs", "aip_mc migration failed", t);
+        }
     }
 
     /** Keys the service reads as strings, whatever they were stored as. */
