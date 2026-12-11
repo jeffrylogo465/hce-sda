@@ -54,4 +54,41 @@ public class ProfileMsdAipTest {
         assertEquals("80A80000=80060000080101009000",
                 new ProfileAmex().gpo("0001", null));
     }
+
+    /**
+     * CardProfile.msdScript()'s default: the dump-replay GPO line used to
+     * carry the literal 1880 inline (missed when AIP_MSD was introduced,
+     * since this is a whole pre-built script line, not an obvious msdAip()
+     * call site). Visa and Amex share this default - neither overrides it -
+     * so one byte-exact pin here covers both; the CCC line (80AE, 9F61 CSC
+     * + 9F36 ATC in a 77) is unaffected by the AIP_MSD move and pinned
+     * alongside it so a future edit cannot drift the two apart.
+     */
+    @Test
+    public void visaMsdScript_servesAipMsdInFormat1PlusCcc_byteExact() {
+        assertEquals("80A80000=80060000080101009000\n"
+                        + "80AE=770A9F610212349F360200019000",
+                new ProfileVisa().msdScript("1234", "0001"));
+    }
+
+    /** Same shared default as Visa's own - see that test's own doc. */
+    @Test
+    public void amexMsdScript_servesAipMsdInFormat1PlusCcc_byteExact() {
+        assertEquals("80A80000=80060000080101009000\n"
+                        + "80AE=770A9F610212349F360200019000",
+                new ProfileAmex().msdScript("1234", "0001"));
+    }
+
+    /**
+     * ProfileVisa.msdRecord(): already bare 70{57} - no 8E, no bitmaps, no
+     * UDOL - "Visa defines no bitmaps and no UDOL for mag-stripe" (see its
+     * own doc). This commit does not change this method at all; pinned
+     * here so the Visa family's "record = 70 containing 57 only" shape is
+     * byte-exact-verified rather than merely asserted true by inspection.
+     */
+    @Test
+    public void visaMsdRecord_isBare70Wrapping57Only_byteExact() {
+        assertEquals("700E570C4111111111111111D2512201",
+                new ProfileVisa().msdRecord("4111111111111111", "2512", "201", ""));
+    }
 }
