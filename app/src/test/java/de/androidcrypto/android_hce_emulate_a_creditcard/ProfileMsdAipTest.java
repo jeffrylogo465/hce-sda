@@ -91,4 +91,19 @@ public class ProfileMsdAipTest {
         assertEquals("700E570C4111111111111111D2512201",
                 new ProfileVisa().msdRecord("4111111111111111", "2512", "201", ""));
     }
+
+    /**
+     * ProfileAmex.msdRecord(): stripped from 70{57,9F62,9F63,9F69/9F6A,9F6E}
+     * down to the same bare 70{57} shape Visa already had - the Visa
+     * family's MSD record applied to Amex too. UNVERIFIED AGAINST A REAL
+     * AMEX TERMINAL: this profile's own previous doc called the UDOL (9F69)
+     * mandatory for the terminal to ever send COMPUTE CRYPTOGRAPHIC
+     * CHECKSUM - see msdRecord()'s own doc for what to try first if a tap
+     * drops right after READ RECORD now (9F6B, not reverting 57 itself).
+     */
+    @Test
+    public void amexMsdRecord_isBare70Wrapping57Only_byteExact() {
+        assertEquals("700E570C340000000000009D25122010",
+                new ProfileAmex().msdRecord("340000000000009", "2512", "201", "0"));
+    }
 }

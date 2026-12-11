@@ -65,12 +65,6 @@ public final class ProfileAmex implements CardProfile {
      *  built from the selectApp() label argument instead. */
     private static final String DEFAULT_LABEL = "AMEX Base 01";
 
-    /** CSC digits. Amex carries four, like Mastercard. */
-    private static final int CSC_LEN = 4;
-
-    /** ATC digits, always four. */
-    private static final int ATC_LEN = 4;
-
     @Override public String name() { return "AMEX"; }
 
     @Override public String defaultAid() { return "A00000002501"; }
@@ -90,24 +84,27 @@ public final class ProfileAmex implements CardProfile {
     @Override public String defaultIad() { return ""; }
 
     /**
-     * 57 in a 70, with the CSC and ATC positions marked by 9F62 and 9F63.
+     * Bare 70{57} - no 8E (there never was one here), no 9F62/9F63 bitmaps,
+     * no 9F69/9F6A UDOL, no 9F6E FFI: the Visa-family MSD shape, applied to
+     * Amex too.
      *
-     * The offsets are derived from the PAN length, so the bitmaps cannot drift
-     * from the track layout: the DD begins one separator, four expiry digits and
-     * three service digits after the PAN ends. 9F62 covers the four CSC digits
-     * there, 9F63 the four ATC digits behind them.
+     * UNVERIFIED AGAINST A REAL AMEX TERMINAL. The bitmaps and the UDOL this
+     * method used to carry were this profile's own previous doc's claim that
+     * 9F69 is MANDATORY - "without it the terminal reads the record and then
+     * stops: it has nothing naming the CCC data field, so it never sends
+     * COMPUTE CRYPTOGRAPHIC CHECKSUM and never gets a CSC to judge" - a real
+     * risk this change does not resolve, only sets aside to match the other
+     * MSD families' shape. If an Amex tap drops right after READ RECORD
+     * (reads the record, sends no CCC, no verdict at all), the UDOL/bitmaps
+     * are the first thing to restore - NOT 57 itself: 9F6B (the Track 2
+     * Equivalent Data tag Kernel 2 and ExpressPay both use instead of a bare
+     * 57 in some shapes) is the swap to try before reverting to the old
+     * bitmap-carrying record wholesale.
      *
-     * 9F69 follows the bitmaps and names 9F6A over the four nUN digits. The
-     * terminal needs it to build COMPUTE CRYPTOGRAPHIC CHECKSUM - the card does
-     * not volunteer a CCC field, and without the UDOL the terminal stops after
-     * the read with no verdict.
-     *
-     * The 37-byte cap on the track keeps both Tlv.t length fields in BER short
-     * form, one byte each. A track past 127 bytes would need the long form, so
-     * raising this without checking Tlv.t breaks the record silently.
-     *
-     * PAN is checked for digits as well as length - Hex.hex throws on a non-hex
-     * character, and a throw here reads as a crash rather than a refusal.
+     * The 37-byte cap on the track keeps Tlv.t's length field in BER short
+     * form, one byte. PAN is checked for digits as well as length - Hex.hex
+     * throws on a non-hex character, and a throw here reads as a crash
+     * rather than a refusal.
      */
     @Override public String msdRecord(String pan, String exp, String svc, String dd) {
         if (pan == null || pan.length() < 12 || pan.length() > 19) return null;
@@ -125,14 +122,7 @@ public final class ProfileAmex implements CardProfile {
         byte[] track = Hex.hex(t.toString());
         if (track.length > 37) return null;
 
-        int ddOff = pan.length() + 1 + 4 + 3;
-
-        return Hex.toHex(Tlv.t(0x70, Tlv.cat(
-                Tlv.t(0x57, track),
-                Tlv.t(0x9F62, Profiles.bits(ddOff, CSC_LEN)),
-                Tlv.t(0x9F63, Profiles.bits(ddOff + CSC_LEN, ATC_LEN)),
-                Tlv.t(0x9F69, Tlv.t(0x9F6A, new byte[]{0x04})),
-                Tlv.t(0x9F6E, new byte[]{0x00, 0x00}))));
+        return Hex.toHex(Tlv.t(0x70, Tlv.t(0x57, track)));
     }
 
     @Override public String selectPpse(String aid) {
