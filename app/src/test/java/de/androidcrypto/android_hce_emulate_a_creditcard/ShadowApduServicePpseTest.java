@@ -278,6 +278,22 @@ public class ShadowApduServicePpseTest {
         assertTrue(send("00A4040007A0000000651010").endsWith("6A82"));
     }
 
+    /**
+     * Discover's AID is also declared in apduservice.xml's own aid-group,
+     * but UNLIKE JCB above, ProfileVisa.matchesAid() now recognises it
+     * (Brands.networkFromAid() -> DISCOVER) - no separate CardProfile, this
+     * PAN/AID family runs Visa's own code end to end. select() must answer
+     * 9000, not 6A82 - a real Discover AID this app now actually emulates,
+     * not an honest rejection of one it does not.
+     */
+    @Test
+    public void discoverAid_isNowAnsweredByVisa_notRejected() {
+        disableDefaultProfileScript();
+        start();
+        send(SELECT_PPSE);
+        assertTrue(send("00A4040007A0000001523010").endsWith("9000"));
+    }
+
     // ---- F01: the synthetic GPO branch must clear ODA bits too ----
 
     /**

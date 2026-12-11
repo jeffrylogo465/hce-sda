@@ -32,6 +32,18 @@ import java.util.Locale;
  * why MSD-vs-EMV is driven more by GPO response format than by one canonical
  * bit across kernels) - 00 00 is "claim nothing," the same reasoning
  * AIP_MC's own fix already proved out for the EMV path, now applied here too.
+ *
+ * MATCHES() AND MATCHESAID() ALSO COVER DISCOVER/DINERS - there is no
+ * separate CardProfile for either; Profiles.ALL has only three. A
+ * Discover or Diners PAN/AID runs this profile's own
+ * gpo()/msdRecord()/msdScript() end to end (the Visa-family MSD shape,
+ * per the same MSD-parity work), not a parallel "Discover-shaped"
+ * implementation - the alternative (a new CardProfile per network) would
+ * have been several new classes for no behavioural difference. Delegated
+ * to Brands.networkFromPan()/networkFromAid() rather than re-deriving
+ * BIN/RID ranges here, so this cannot drift from (or miss a fix already
+ * made to, e.g. the 622-before-62 Discover co-brand range) the one table
+ * that already tracks them.
  */
 public final class ProfileVisa implements CardProfile {
 
@@ -43,11 +55,15 @@ public final class ProfileVisa implements CardProfile {
     @Override public String defaultAid() { return "A0000000031010"; }
 
     @Override public boolean matches(String pan) {
-        return pan != null && pan.startsWith("4");
+        if (pan != null && pan.startsWith("4")) return true;
+        Brands.Network n = Brands.networkFromPan(pan);
+        return n == Brands.Network.DISCOVER || n == Brands.Network.DINERS;
     }
 
     @Override public boolean matchesAid(String aid) {
-        return aid != null && aid.startsWith("A000000003");
+        if (aid != null && aid.startsWith("A000000003")) return true;
+        Brands.Network n = Brands.networkFromAid(aid);
+        return n == Brands.Network.DISCOVER || n == Brands.Network.DINERS;
     }
 
     @Override public String msdAip() { return Profiles.AIP_MSD; }
