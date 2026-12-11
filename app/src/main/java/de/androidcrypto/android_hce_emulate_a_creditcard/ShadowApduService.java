@@ -1958,7 +1958,8 @@ public class ShadowApduService extends HostApduService {
      * NO ICC KEY TAGS (9F46/9F47/9F48) HERE ON PURPOSE: those back DDA/CDA,
      * which need a live per-transaction signature (9F4B in GENERATE AC)
      * this profile cannot produce - see Profiles.AIP_MC's doc for why this
-     * cell claims SDA only. SDA verifies a static signature against a
+     * profile never claims DDA/CDA, only (at most) SDA. SDA verifies a static
+     * signature against a
      * static issuer key chain, nothing dynamic, so this record carries
      * only the issuer side of the chain.
      *
@@ -2053,13 +2054,16 @@ public class ShadowApduService extends HostApduService {
      *
      * AIP_MC's own doc has the full history - 1800 (no ODA, the register
      * run that reached GENERATE AC and got a receipted DECLINE, TVR byte 1
-     * 80), then briefly DDA+CDA, now SDA (5880) - a real Mastercard M/Chip
-     * card dump's own shape, minus the CDA claim this profile cannot back
-     * with a live signature. clearOdaKeepSda()/setCdcvm() do not run over
-     * this default base (see AIP_MC's doc for why), so the actually-served
-     * AIP is 5A80: byte 1 CV + TRM + SDA + CDCVM (0x5A), byte 2 the
-     * EMV-mode bit (0x80) - also AIP_MC's own fix, not an ODA bit at all,
-     * but without it the kernel never reaches the ODA question.
+     * 80), then briefly DDA+CDA, then briefly SDA (5880, a real Mastercard
+     * M/Chip card dump's own shape) - reverted because that SDA claim is
+     * anchored at keyChainRecord()'s 8F=FA, a CA index no real terminal
+     * holds, so a kernel can abort on the unrecognised CA before ever
+     * reaching GENERATE AC, a worse outcome than claiming no CAM at all.
+     * AIP_MC is back to 1880 (no ODA bit). clearOdaKeepSda()/setCdcvm() do
+     * not run over this default base (see AIP_MC's doc for why), so the
+     * actually-served AIP is 1A80: byte 1 CV + TRM + CDCVM (0x1A), byte 2
+     * the EMV-mode bit (0x80) - also AIP_MC's own fix, not an ODA bit at
+     * all, but without it the kernel never reaches the ODA question.
      *
      * 94: AFL_MC_PROBE_WITH_AID is now TWO entries, not one - 08 01 01 01
      * (SFI 1 rec 1, claimed for offline data authentication - the ordinary
@@ -2095,7 +2099,7 @@ public class ShadowApduService extends HostApduService {
         // hand-typed claim this engine has no chain to back, same reasoning
         // as clearOda()'s own doc. The default base (Profiles.aipMc()) is
         // this app's own deliberate claim and is left alone - AIP_MC's own
-        // doc comment covers why SDA is set there now.
+        // doc comment covers why it claims no CAM at all now.
         if (isTypedBox) Emv.clearOdaKeepSda(wrap);
         Emv.setCdcvm(wrap);
         byte[] aip = capturedAip(wrap);
@@ -2109,14 +2113,15 @@ public class ShadowApduService extends HostApduService {
 
     /**
      * Mastercard AIP for the dedicated MSD GPO below: 58 40, NOT AIP_MC
-     * (5880). Byte 1 is the same CV+TRM+SDA shape AIP_MC claims - this is
-     * still the one method this profile can structurally back, same
-     * reasoning as AIP_MC's own doc - but byte 2 is 0x40 (mag-stripe mode),
-     * not 0x80 (EMV mode): this GPO IS the MSD exchange, not an EMV one
-     * that happens to also support MSD. A SEPARATE constant on purpose,
-     * not AIP_MC's byte 1 plus a different byte 2 computed here - the ODA
-     * cell and this MSD cell stay decoupled, so a future change to one
-     * cannot silently reach into the other.
+     * (1880 - no CAM claim at all, see its own doc). Byte 1 here is
+     * CV+TRM+SDA (0x58) regardless of what AIP_MC's byte 1 currently
+     * claims - this constant is this app's own deliberate, decoupled claim,
+     * not derived from AIP_MC - but byte 2 is 0x40 (mag-stripe mode), not
+     * 0x80 (EMV mode): this GPO IS the MSD exchange, not an EMV one that
+     * happens to also support MSD. A SEPARATE constant on purpose, not
+     * AIP_MC's byte 1 plus a different byte 2 computed here - the ODA cell
+     * and this MSD cell stay decoupled, so a future change to one cannot
+     * silently reach into the other.
      */
     private static final String AIP_MC_MSD = "5840";
 
@@ -2127,8 +2132,8 @@ public class ShadowApduService extends HostApduService {
      * 0x40 alone (AIP_MC_MSD's own bit); "emv" -> 0x80 alone (AIP_MC's
      * own bit); anything else (empty, the untouched default) -> 0xC0,
      * both bits claimed together - 0x80 | 0x40. Byte 1 is always 0x58,
-     * unchanged, same CV+TRM+SDA shape every Mastercard AIP in this file
-     * claims.
+     * unchanged, the same CV+TRM+SDA shape AIP_MC_MSD claims - independent
+     * of AIP_MC, which no longer claims SDA (see its own doc).
      */
     private byte dualAipByte2() {
         String v = p("dualbias", "").trim();
@@ -2806,8 +2811,8 @@ public class ShadowApduService extends HostApduService {
                 // FIX: this fell into the generic SW_UNSUPPORTED (6D00)
                 // below, "instruction not supported" - wrong for a command
                 // this app knows perfectly well, INTERNAL AUTHENTICATE. No
-                // profile here claims DDA (AIP_MC claims SDA only - see its
-                // own doc), so a terminal should never send this on this
+                // profile here claims DDA (AIP_MC claims no CAM at all - see
+                // its own doc), so a terminal should never send this on this
                 // path; if one does anyway, 6985 (SW_CONDITIONS, conditions
                 // of use not satisfied) is the honest EMV answer - the
                 // command is recognised and currently not allowed, not
