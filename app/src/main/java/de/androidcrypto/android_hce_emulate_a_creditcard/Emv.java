@@ -435,6 +435,14 @@ final class Emv {
      * own retry-abuse check, and this card's own amount check all reach
      * the same place: something besides the plain "P1 40, first ask,
      * under floor" case wants the issuer to see this one.
+     *
+     * WITH NO KEY, EVERY RUNG BELOW THIS COLLAPSES TO TC - including rung 3,
+     * a requested ARQC (P1 80). Policy is deliberate, not a missing
+     * capability: an offline TC still gets a receipt and a completed
+     * protocol, a dummy-key AAC proves nothing an AAC is supposed to prove,
+     * and the zero cryptogram computeAc() would produce with no key cannot
+     * verify as either one - there is nothing to gain by matching what the
+     * terminal asked for when there is no key to back the answer.
      */
     static byte decideCidP1Driven(int requested,
                                    boolean haveKey,
@@ -446,9 +454,9 @@ final class Emv {
         if (hasForce) {
             return (forcedCid == CID_ARQC && !haveKey) ? CID_TC : forcedCid;
         }
+        if (!haveKey) return CID_TC;
         boolean wantArqc = requested == 0x80 || escalateToArqc || overFloor;
-        if (wantArqc) return haveKey ? CID_ARQC : CID_TC;
-        return CID_TC;
+        return wantArqc ? CID_ARQC : CID_TC;
     }
 
     /**

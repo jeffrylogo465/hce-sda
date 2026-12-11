@@ -262,6 +262,14 @@ public class EmvTest {
         assertEquals(TC, Emv.decideCidP1Driven(0x40, false, false, TC, false, true));
     }
 
+    @Test
+    public void p1DrivenNeverAnswersArqcWithoutAKey_evenWhenRequestedOutright() {
+        // P1 80 (requested == 0x80), no force, no key: an offline TC still
+        // gets a receipt and a completed protocol; a dummy-key AAC proves
+        // nothing new, and the zero cryptogram cannot verify either way.
+        assertEquals(TC, Emv.decideCidP1Driven(0x80, false, false, TC, false, false));
+    }
+
     // ------------------------------------------------------------------------ afl
 
     /**
