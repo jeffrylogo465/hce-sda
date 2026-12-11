@@ -50,16 +50,36 @@ public class ProfileVisaRoutingTest {
         assertSame(visa(), Profiles.forAid("A0000003241010"));
     }
 
+    @Test
+    public void jcbPan_routesToVisa() {
+        assertSame(visa(), Profiles.forPan("3500000000000003"));
+    }
+
+    @Test
+    public void jcbAid_routesToVisa() {
+        assertSame(visa(), Profiles.forAid("A0000000651010"));
+    }
+
+    @Test
+    public void unionPayPan_routesToVisa() {
+        // "62" but not "622..." - the plain UnionPay range, not the
+        // Discover co-brand one Brands.networkFromPan() carves out first.
+        assertSame(visa(), Profiles.forPan("624000000000000"));
+    }
+
+    @Test
+    public void unionPayAid_routesToVisa() {
+        assertSame(visa(), Profiles.forAid("A000000333010101"));
+    }
+
     /**
-     * UnionPay is NOT yet routed - that is the next commit in this series,
-     * not this one. Pinned here so a premature broadening of
-     * ProfileVisa.matches()/matchesAid() (or a regression that
-     * accidentally narrows it) is caught by a failing assertion on the
-     * right side, in the commit that actually changes this.
+     * A genuinely unmatched network (Girocard - in MainActivity's AID
+     * picker list, but not one of the six Profiles.forAid() now
+     * recognises) must still return null - confirming this broadening has
+     * a real edge, not "everything routes to Visa now."
      */
     @Test
-    public void unionPayPan_stillDoesNotRouteToVisaYet() {
-        CardProfile p = Profiles.forPan("624000000000000");
-        assertNull("UnionPay routing is a later commit, not this one", p);
+    public void girocardAid_stillDoesNotRouteAnywhere() {
+        assertNull(Profiles.forAid("A0000003591010"));
     }
 }

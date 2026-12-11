@@ -265,17 +265,40 @@ public class ShadowApduServicePpseTest {
     }
 
     /**
-     * JCB's AID is declared in apduservice.xml's own aid-group (so Android
-     * routes it here at all), but no CardProfile answers for JCB - select()
-     * must say so (6A82), not fabricate an FCI claiming to be a card this
-     * app is not.
+     * JCB's AID is declared in apduservice.xml's own aid-group, and
+     * ProfileVisa.matchesAid() now recognises it too (Brands.networkFromAid()
+     * -> JCB) - the same MSD-parity routing Discover/Diners already got.
+     * select() must answer 9000, not 6A82: this is no longer an AID the
+     * app merely routes but does not emulate.
+     *
+     * RENAMED from unknownAid_jcb_isRejectedNotFabricated, which this
+     * replaces outright rather than sitting alongside - the old assertion
+     * (6A82) is exactly what this commit changes, not a case that still
+     * holds for some other AID.
      */
     @Test
-    public void unknownAid_jcb_isRejectedNotFabricated() {
+    public void jcbAid_isNowAnsweredByVisa_notRejected() {
         disableDefaultProfileScript();
         start();
         send(SELECT_PPSE);
-        assertTrue(send("00A4040007A0000000651010").endsWith("6A82"));
+        assertTrue(send("00A4040007A0000000651010").endsWith("9000"));
+    }
+
+    /**
+     * The honest-rejection path itself, now that both of this test class's
+     * former "unknown AID" examples (JCB, and Discover in the previous
+     * commit) have moved to Visa's own matchesAid() and no longer exercise
+     * it: Girocard's AID is in MainActivity's AID picker list but belongs
+     * to none of the six networks Profiles.forAid() now recognises
+     * (Mastercard/Visa/Amex/Discover/Diners/JCB/UnionPay), so select() must
+     * still 6A82 it rather than fabricate an FCI.
+     */
+    @Test
+    public void unknownAid_girocard_isStillRejectedNotFabricated() {
+        disableDefaultProfileScript();
+        start();
+        send(SELECT_PPSE);
+        assertTrue(send("00A4040007A0000003591010").endsWith("6A82"));
     }
 
     /**

@@ -33,11 +33,11 @@ import java.util.Locale;
  * bit across kernels) - 00 00 is "claim nothing," the same reasoning
  * AIP_MC's own fix already proved out for the EMV path, now applied here too.
  *
- * MATCHES() AND MATCHESAID() ALSO COVER DISCOVER/DINERS - there is no
- * separate CardProfile for either; Profiles.ALL has only three. A
- * Discover or Diners PAN/AID runs this profile's own
- * gpo()/msdRecord()/msdScript() end to end (the Visa-family MSD shape,
- * per the same MSD-parity work), not a parallel "Discover-shaped"
+ * MATCHES() AND MATCHESAID() ALSO COVER DISCOVER/DINERS AND JCB/UNIONPAY -
+ * there is no separate CardProfile for any of the four; Profiles.ALL has
+ * only three. A PAN or AID in one of those networks runs this profile's
+ * own gpo()/msdRecord()/msdScript() end to end (the Visa-family MSD
+ * shape, per the same MSD-parity work), not a parallel per-network
  * implementation - the alternative (a new CardProfile per network) would
  * have been several new classes for no behavioural difference. Delegated
  * to Brands.networkFromPan()/networkFromAid() rather than re-deriving
@@ -57,13 +57,15 @@ public final class ProfileVisa implements CardProfile {
     @Override public boolean matches(String pan) {
         if (pan != null && pan.startsWith("4")) return true;
         Brands.Network n = Brands.networkFromPan(pan);
-        return n == Brands.Network.DISCOVER || n == Brands.Network.DINERS;
+        return n == Brands.Network.DISCOVER || n == Brands.Network.DINERS
+                || n == Brands.Network.JCB || n == Brands.Network.UNIONPAY;
     }
 
     @Override public boolean matchesAid(String aid) {
         if (aid != null && aid.startsWith("A000000003")) return true;
         Brands.Network n = Brands.networkFromAid(aid);
-        return n == Brands.Network.DISCOVER || n == Brands.Network.DINERS;
+        return n == Brands.Network.DISCOVER || n == Brands.Network.DINERS
+                || n == Brands.Network.JCB || n == Brands.Network.UNIONPAY;
     }
 
     @Override public String msdAip() { return Profiles.AIP_MSD; }
