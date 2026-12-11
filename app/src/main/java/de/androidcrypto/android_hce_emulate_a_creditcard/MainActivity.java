@@ -782,6 +782,24 @@ public class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    /**
+     * FIX: a PAN whose network profileFor() does not recognise (Discover,
+     * Diners, JCB, UnionPay - any prefix outside Mastercard/Visa/Amex) used
+     * to leave etAid completely untouched while typing. applyProfile()
+     * never ran for these (profileFor() returns "", so this method
+     * returned immediately), and the only fallback - the aidFromPan()/
+     * brandFromPan() block near onSave() - is a save-time action, not a
+     * live-typing one. The AID box stayed blank through the whole PAN edit
+     * for exactly the networks this app does not have a dedicated
+     * CardProfile for (see ProfileVisa's own doc on why those four now run
+     * its code instead), so the PPSE a terminal saw never led with the
+     * card's own AID until the user explicitly saved.
+     *
+     * Mirrors that same save-time fallback here instead of duplicating a
+     * third copy of the BIN table: brandFromPan()/aidFromPan() are the one
+     * place those ranges live, same reasoning as ProfileVisa.matches()
+     * delegating to Brands rather than re-deriving them.
+     */
     private void maybeProfile() {
         if (binding) return;
         if (profilePinned()) return;
@@ -791,7 +809,20 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         String net = profileFor(pan);
-        if (net.isEmpty() || net.equals(appliedProfile)) return;
+        if (net.isEmpty()) {
+            binding = true;
+            if (t(etLabel).isEmpty()) {
+                String b = brandFromPan(pan);
+                if (!b.isEmpty() && !"CARD".equals(b)) etLabel.setText(b);
+            }
+            if (t(etAid).isEmpty()) {
+                String a = aidFromPan(pan);
+                if (!a.isEmpty()) etAid.setText(a);
+            }
+            binding = false;
+            return;
+        }
+        if (net.equals(appliedProfile)) return;
         applyProfile(pan, net);
     }
 

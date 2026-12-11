@@ -70,6 +70,21 @@ public class MainActivityCardLoadTest {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
     }
 
+    /**
+     * FIX: a Discover/Diners/JCB/UnionPay PAN - profileFor() recognises none
+     * of them, so maybeProfile() used to return immediately and leave etAid
+     * untouched through the whole edit. The only fallback was a save-time
+     * block near onSave(), so the PPSE a terminal saw while the user was
+     * still typing never led with the card's own AID. maybeProfile() now
+     * mirrors that same aidFromPan()/brandFromPan() fallback live.
+     */
+    @Test
+    public void unrecognisedNetworkPan_stillLiveFillsAidWhileTyping() {
+        type(etPan, "6011000000000004");
+
+        assertEquals("A0000001523010", etAid.getText().toString().toUpperCase());
+    }
+
     /** The task's own test: pasting a track 2 into the editor fills PAN/expiry/SC/discretionary. */
     @Test
     public void bareTrack2_fillsPanExpiryServiceCodeAndDiscretionary() {
