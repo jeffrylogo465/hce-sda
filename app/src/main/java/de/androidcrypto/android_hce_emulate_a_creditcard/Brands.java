@@ -147,6 +147,16 @@ public final class Brands {
         if (aid == null) return Network.UNKNOWN;
         String a = aid.toUpperCase(Locale.US).replaceAll("[^0-9A-F]", "");
         if (a.startsWith("A000000152")) return Network.DISCOVER;
+        // Discover's OTHER, legacy 5-byte RID - genuinely distinct from
+        // A000000152 above (position 8 differs: ...00015... vs ...00152...),
+        // not a typo or a narrower prefix of it. apduservice.xml already
+        // routes it here (A0000000152001 and siblings, "spans RID A000000152
+        // and A000000015") and Profiles.kernelFor() already recognises it
+        // (its own, independent "return 6" check) - this was the one place
+        // that had not caught up, so forAid() and LoadedCard's AID/PAN
+        // mismatch warning both missed it (silently read as UNKNOWN, not
+        // wrongly as some other network, but missed all the same).
+        if (a.startsWith("A000000015")) return Network.DISCOVER;
         if (a.startsWith("A000000003")) return Network.VISA;
         if (a.startsWith("A000000004")) return Network.MASTERCARD;
         if (a.startsWith("A000000025")) return Network.AMEX;

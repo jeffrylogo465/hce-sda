@@ -285,6 +285,20 @@ public class ShadowApduServicePpseTest {
     }
 
     /**
+     * Discover's OTHER, legacy RID (A000000015, distinct from the modern
+     * A000000152 just above - see Brands.networkFromAid()'s own doc).
+     * apduservice.xml already routes A0000000152001 and its siblings here;
+     * Profiles.forAid() did not recognise the RID until now.
+     */
+    @Test
+    public void legacyDiscoverRidAid_isNowAnsweredByVisa_notRejected() {
+        disableDefaultProfileScript();
+        start();
+        send(SELECT_PPSE);
+        assertTrue(send("00A4040007A0000000152001").endsWith("9000"));
+    }
+
+    /**
      * The honest-rejection path itself, now that both of this test class's
      * former "unknown AID" examples (JCB, and Discover in the previous
      * commit) have moved to Visa's own matchesAid() and no longer exercise

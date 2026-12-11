@@ -45,6 +45,18 @@ public class ProfileVisaRoutingTest {
         assertSame(visa(), Profiles.forAid("A0000001523010"));
     }
 
+    /**
+     * Discover's OTHER, legacy RID (A000000015, not A000000152 - the two
+     * are genuinely distinct 5-byte RIDs, not one a prefix of the other -
+     * see Brands.networkFromAid()'s own doc). apduservice.xml already
+     * routes it (A0000000152001 and siblings) and Profiles.kernelFor()
+     * already recognised it; forAid() did not, until now.
+     */
+    @Test
+    public void legacyDiscoverRidAid_routesToVisa() {
+        assertSame(visa(), Profiles.forAid("A0000000152001"));
+    }
+
     @Test
     public void dinersAid_routesToVisa() {
         assertSame(visa(), Profiles.forAid("A0000003241010"));
