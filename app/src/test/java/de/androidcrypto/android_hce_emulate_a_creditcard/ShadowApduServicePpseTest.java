@@ -905,6 +905,40 @@ public class ShadowApduServicePpseTest {
                 "0006", bcdAt(t2, dd2 + 6, 4));
     }
 
+    /**
+     * FINDING 3: mastercardMsdCcc() running before mastercardMsdGpo() has
+     * ever seeded mcMsdTrack1Buf/mcMsdTrack2Buf used to silently skip the
+     * patch (the null-check only avoided an NPE) - the CVC3/ATC it
+     * returned in 9F61/9F60/9F36 were real, but nothing was written into
+     * any buffer. A record read afterward then hit
+     * mastercardMsdRecord()'s own defensive reseed, which built a FRESH,
+     * all-zero-DD buffer with no knowledge CCC had already computed real
+     * values - an internally inconsistent response. CCC is sent here with
+     * no GPO at all beforehand, so the buffers are genuinely null; the
+     * record read afterward must agree with what CCC already returned.
+     */
+    @Test
+    public void mastercardMsdCcc_withNoPrecedingGpoOrRecord_seedsThenPatches_recordAgrees() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        setAtc("0005");
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+
+        String resp = send("802A8E8004000000000000");
+        assertEquals("770F9F610200009F600200009F360200069000", resp);
+
+        String reread = send("00B2010C00");
+        byte[] rec = Hex.hex(reread.substring(0, reread.length() - 4));
+        byte[] t2 = Emv.findTag(rec, 0x9F6B);
+        assertNotNull(t2);
+
+        int dd2 = MsdTrack.ddStartTrack2("4111111111111111");
+        assertEquals("the record must reflect the ATC the CCC already returned (0006)",
+                "0006", bcdAt(t2, dd2 + 6, 4));
+    }
+
     private static byte[] tail2(byte[] e) {
         return java.util.Arrays.copyOfRange(e, e.length - 2, e.length);
     }

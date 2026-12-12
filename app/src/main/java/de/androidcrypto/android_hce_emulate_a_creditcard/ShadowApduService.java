@@ -2227,6 +2227,25 @@ public class ShadowApduService extends HostApduService {
      * mastercardShape branch in processCommandApdu) never reaches the
      * generic msdAip()-masking branch, in any of its three modes.
      */
+    /**
+     * Seeds mcMsdTrack1Buf/mcMsdTrack2Buf and the cached DD start offsets
+     * (FINDING 2) from this card's own fields - the one place that does,
+     * shared by mastercardMsdGpo() (the normal case), mastercardMsdRecord()'s
+     * own defensive reseed, and mastercardMsdCcc()'s (FINDING 3) - a
+     * second, drifted copy of this logic is exactly how finding 2's bug
+     * happened in the first place.
+     */
+    private void seedMsdTrackBuffers() {
+        String yymm = expiry6().substring(0, 4);
+        byte[] h = holder();
+        String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
+        String p = pan();
+        mcMsdTrack1Buf = MsdTrack.track1(p, yymm, service(), name);
+        mcMsdTrack2Buf = MsdTrack.track2(p, yymm, service());
+        mcMsdDdStartTrack1 = MsdTrack.ddStartTrack1(p, name);
+        mcMsdDdStartTrack2 = MsdTrack.ddStartTrack2(p);
+    }
+
     private byte[] mastercardMsdGpo() {
         byte[] aip = hex(Profiles.AIP_MSD);
 
@@ -2235,17 +2254,7 @@ public class ShadowApduService extends HostApduService {
         // mastercardMsdRecord() and mastercardMsdCcc() share the SAME
         // bytes for the rest of this tap, instead of each rebuilding its
         // own copy from the profile. See mcMsdTrack1Buf's own doc.
-        String yymm = expiry6().substring(0, 4);
-        byte[] h = holder();
-        String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
-        String p = pan();
-        mcMsdTrack1Buf = MsdTrack.track1(p, yymm, service(), name);
-        mcMsdTrack2Buf = MsdTrack.track2(p, yymm, service());
-        // FINDING 2: cached here, alongside the buffers - see
-        // mcMsdDdStartTrack1's own doc for why mastercardMsdCcc() must
-        // use these instead of recomputing from a live pan()/holder().
-        mcMsdDdStartTrack1 = MsdTrack.ddStartTrack1(p, name);
-        mcMsdDdStartTrack2 = MsdTrack.ddStartTrack2(p);
+        seedMsdTrackBuffers();
 
         tap("-- msd: mastercard gpo aip=" + bytesToHex(aip) + " afl=08010100");
 
@@ -2327,14 +2336,7 @@ public class ShadowApduService extends HostApduService {
     private byte[] mastercardMsdRecord() {
         if (mcMsdTrack1Buf == null || mcMsdTrack2Buf == null) {
             tap("!! msd: record read before gpo seeded the track buffers - seeding now");
-            String yymm = expiry6().substring(0, 4);
-            byte[] h = holder();
-            String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
-            String p = pan();
-            mcMsdTrack1Buf = MsdTrack.track1(p, yymm, service(), name);
-            mcMsdTrack2Buf = MsdTrack.track2(p, yymm, service());
-            mcMsdDdStartTrack1 = MsdTrack.ddStartTrack1(p, name);
-            mcMsdDdStartTrack2 = MsdTrack.ddStartTrack2(p);
+            seedMsdTrackBuffers();
         }
 
         tap("-- msd: mastercard record track1=" + bytesToHex(mcMsdTrack1Buf)
@@ -2422,8 +2424,20 @@ public class ShadowApduService extends HostApduService {
      * being set the way ccc()'s own cvc3T1 is: clause 9 is explicit that
      * 9F60 is mandatory here, because this record always serves track 1 -
      * ccc()'s own record is box-driven and may or may not carry one.
+     *
+     * FINDING 3: seeds the buffers here, same as mastercardMsdRecord()'s
+     * own defensive reseed, if this runs before any GPO has - the old
+     * null-check below avoided an NPE but silently skipped the patch,
+     * leaving the CVC3/ATC real in THIS response while a record read
+     * afterward served a fresh, unpatched, all-zero-DD buffer that
+     * disagreed with the cryptogram already sent.
      */
     private byte[] mastercardMsdCcc(byte[] apdu) {
+        if (mcMsdTrack1Buf == null || mcMsdTrack2Buf == null) {
+            tap("!! msd: ccc run before gpo seeded the track buffers - seeding now");
+            seedMsdTrackBuffers();
+        }
+
         int lc = Emv.lcOf(apdu);
         if (lc < 4) {
             tap("!! msd: ccc data field is " + lc + "B, need >=4");
