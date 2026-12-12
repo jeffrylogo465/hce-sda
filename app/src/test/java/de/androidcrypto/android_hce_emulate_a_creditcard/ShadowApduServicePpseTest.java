@@ -939,6 +939,53 @@ public class ShadowApduServicePpseTest {
                 "0006", bcdAt(t2, dd2 + 6, 4));
     }
 
+    /**
+     * FINDING 4: a 15-digit PAN (EMV-valid; the fixed 16-digit default
+     * everywhere else in this file is only one of several valid lengths)
+     * makes track2's DD-appended string an odd number of characters -
+     * see MsdTrackTest.track2_withOddLengthPan_packsOneByteLongerThanTheEvenBaseline
+     * for the packBcd() padding this triggers. Runs the full GPO/record/
+     * CCC/re-record sequence end to end: no ArrayIndexOutOfBoundsException
+     * anywhere in that path, and every response still parses (ends 9000,
+     * tags present) with this PAN length.
+     */
+    @Test
+    public void mastercardMsdFlow_with15DigitPan_noAIOOBE_everyResponseStillParses() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        setAtc("0005");
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_pan", "123456789012345")
+                .commit();
+        start();
+        send(SELECT_PPSE);
+
+        String fci = send(SELECT_A0000000041010);
+        assertTrue("fci must parse", fci.endsWith("9000"));
+
+        String gpo = send("80A8000002830000");
+        assertTrue("gpo must parse", gpo.endsWith("9000"));
+
+        String rec1 = send("00B2010C00");
+        assertTrue("record must parse", rec1.endsWith("9000"));
+        byte[] rec1Bytes = Hex.hex(rec1.substring(0, rec1.length() - 4));
+        assertNotNull(Emv.findTag(rec1Bytes, 0x56));
+        assertNotNull(Emv.findTag(rec1Bytes, 0x9F6B));
+
+        String ccc = send("802A8E8004000000000000");
+        assertTrue("ccc must parse", ccc.endsWith("9000"));
+
+        String rec2 = send("00B2010C00");
+        assertTrue("re-read record must parse", rec2.endsWith("9000"));
+        byte[] rec2Bytes = Hex.hex(rec2.substring(0, rec2.length() - 4));
+        byte[] t2 = Emv.findTag(rec2Bytes, 0x9F6B);
+        assertNotNull(t2);
+
+        int dd2 = MsdTrack.ddStartTrack2("123456789012345");
+        assertEquals("the patch must still land correctly for an odd-length pan",
+                "0006", bcdAt(t2, dd2 + 6, 4));
+    }
+
     private static byte[] tail2(byte[] e) {
         return java.util.Arrays.copyOfRange(e, e.length - 2, e.length);
     }

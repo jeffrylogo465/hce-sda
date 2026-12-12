@@ -29,7 +29,11 @@ public class MsdTrackTest {
         expected.append('F');
 
         assertEquals(expected.toString(), new String(t1, StandardCharsets.ISO_8859_1));
-        assertEquals(83, t1.length); // 1 + 16 + 1 + 11 + 1 + 4 + 3 + 45 + 1
+        // FINDING 4: computed, not the literal 83 this fixture's own
+        // 16-digit PAN happens to produce - every char here is one byte,
+        // so no rounding, unlike track2's BCD packing below.
+        assertEquals(1 + PAN.length() + 1 + NAME.length() + 1 + 4 + SVC.length() + 45 + 1,
+                t1.length);
     }
 
     @Test
@@ -46,7 +50,33 @@ public class MsdTrackTest {
 
         assertEquals(38, digits.length());
         assertArrayEquals(Hex.hex(digits), t2);
-        assertEquals(19, t2.length);
+        // FINDING 4: computed, not the literal 19 this fixture's own
+        // 16-digit (even) PAN happens to produce - packBcd() rounds an
+        // odd nibble count up by one, so this only equals digits.length()/2
+        // for an even-length PAN; (digits.length()+1)/2 holds either way.
+        assertEquals((digits.length() + 1) / 2, t2.length);
+    }
+
+    /**
+     * FINDING 4: a 17-digit PAN (12-19 digits are all EMV-valid) makes
+     * the full DD-appended string ODD (17+1+4+3+13+1 = 39 chars, versus
+     * the 16-digit fixture's own even 38), so packBcd() pads one extra
+     * 'F' nibble to stay byte-aligned - one byte LONGER (20, not 19) than
+     * the same-shaped 16-digit case above. Not a bounds bug (the array
+     * is sized to fit whatever packBcd() actually writes), but "track2
+     * is 19 bytes" does not hold for every valid PAN length.
+     */
+    @Test
+    public void track2_withOddLengthPan_packsOneByteLongerThanTheEvenBaseline() {
+        String pan17 = "12345678901234567";
+        byte[] t2 = MsdTrack.track2(pan17, YYMM, SVC);
+        String digits = pan17 + "D" + YYMM + SVC + "0000000000000" + "F" + "F";
+
+        assertEquals("odd total length gets one extra pad nibble from packBcd()",
+                40, digits.length());
+        assertArrayEquals(Hex.hex(digits), t2);
+        assertEquals((digits.length()) / 2, t2.length);
+        assertEquals(20, t2.length);
     }
 
     @Test
