@@ -634,6 +634,67 @@ public class ShadowApduServicePpseTest {
     }
 
     /**
+     * Clause 1: in mode MSD (1), SELECTing Mastercard's own main AID gets
+     * the Table 2.24 FCI - 6F/84/A5 with only 50 ("CARD", the default
+     * label), 87 and 9F2A=02 inside A5. No 9F38 (the generic FCI's own
+     * CDOL1-shaped PDOL, 21 bytes, confirmed non-empty before this
+     * override existed - see mastercardMsdFci()'s own doc for why a
+     * populated 9F38 would have made clause 3's 83-00-only GPO check
+     * unreachable for a real tap). No 9F2A=03 (selectInner()'s own,
+     * unrelated generic-fallback probe value).
+     */
+    @Test
+    public void mastercardMsdFci_isTable224Shape_noPdol_kernelId02_byteExact() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        start();
+        send(SELECT_PPSE);
+
+        assertEquals("6F188407A0000000041010A50D5004434152448701019F2A01029000",
+                send(SELECT_A0000000041010));
+    }
+
+    /**
+     * Scoping: EMV mode (mcMsdMode()==0, the default) and dual mode
+     * (==2) must keep the GENERIC FCI (9F38 present, 9F2A=03) - this
+     * override is for mode MSD (1) only. A real EMV/qVSDC GPO does read
+     * a PDOL, so 9F38 belongs there.
+     */
+    @Test
+    public void mastercardMsdFci_doesNotApply_whenModeIsEmvOrDual() {
+        setProfile("MASTERCARD");
+        start();
+        send(SELECT_PPSE);
+        String emvFci = send(SELECT_A0000000041010);
+        assertTrue("EMV mode must still carry 9F38", emvFci.contains("9F38"));
+        assertFalse("EMV mode must not carry this override's 9F2A02", emvFci.contains("9F2A0102"));
+
+        setMsdDual();
+        start();
+        send(SELECT_PPSE);
+        String dualFci = send(SELECT_A0000000041010);
+        assertTrue("Dual mode must still carry 9F38", dualFci.contains("9F38"));
+    }
+
+    /**
+     * Scoping: an EXACT match only, not a prefix - Maestro's own
+     * co-entry (same RID, a different, shorter AID) must keep falling
+     * through to the generic FCI untouched, even while mode MSD (1) is
+     * active on the main AID.
+     */
+    @Test
+    public void mastercardMsdFci_doesNotApply_toMaestrosCoEntry() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        start();
+        send(SELECT_PPSE);
+
+        String maestroFci = send("00A4040007A0000000043060");
+        assertFalse("Maestro's own co-entry must not get this override",
+                maestroFci.contains("9F2A0102"));
+    }
+
+    /**
      * mastercardMsdRecord(): SFI 1 rec 1, the record the GPO's AFL above
      * points to. Tag order per clause 5 of the brief this change
      * implements - 9F6C, 9F62, 9F63, 56, 9F64, 9F65, 9F66, 9F6B, 9F67 -

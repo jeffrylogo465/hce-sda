@@ -2149,6 +2149,43 @@ public class ShadowApduService extends HostApduService {
     }
 
     /**
+     * Clause 1: the FCI for Mastercard's own main AID, in mode MSD (1)
+     * only - Table 2.24 shape ONLY: 6F -> 84, A5 mandatory, with 50, 87
+     * and 9F2A=02 inside A5. No 9F38 (confirmed populated - 21 bytes,
+     * 9F02/9F03/9F1A/95/5F2A/9A/9C/9F37 - in the generic FCI every other
+     * mode serves; a real terminal reading it would send a populated 83
+     * in the GPO, which clause 3's own check refuses outright. Dropping
+     * 9F38 here is what makes clause 3 reachable at all for a real tap,
+     * not an independent cleanup). No 9F2A=03 (selectInner()'s own
+     * generic fallback FCI uses 0x03, Visa's kernel id, as an
+     * EXPERIMENTAL probe for a DIFFERENT, non-Mastercard path - unrelated
+     * to this one, not a value to copy here). 9F2A's value is
+     * kernelFor()'s own 02 for Mastercard's RID.
+     *
+     * NOT WIRED TO THE PPSE'S OWN 9F2A, WHICH DOES NOT EXIST YET: this
+     * profile's PPSE (ProfileMastercard's own captured constant) carries
+     * no 9F2A for its main entry at all - a byte-exact replay of a real
+     * card's own directory, pinned by several existing tests, and
+     * clause 1's own "must equal the PPSE's 02" reads as asking the PPSE
+     * to already have one. Adding it there is a structural edit to bytes
+     * several other tests pin, and it is shared by EVERY mode (not
+     * MSD-only, unlike this method) - CLAUDE.md's "PPSE structure beyond
+     * the kernel id must not change" reads as PERMITTING exactly that
+     * addition, but it is a separate, broader decision than the one just
+     * approved (a new FCI override), so it stays an open item in this
+     * change's own report instead of being done here.
+     */
+    private byte[] mastercardMsdFci(String aid, String label) {
+        String l = (label == null || label.isEmpty()) ? "CARD" : label;
+        if (l.length() > 16) l = l.substring(0, 16);
+        byte[] prop = cat(
+                tlv(0x50, l.getBytes(StandardCharsets.US_ASCII)),
+                tlv(0x87, new byte[]{0x01}),
+                tlv(0x9F2A, new byte[]{(byte) Profiles.kernelFor(aid)}));
+        return tlv(0x6F, cat(tlv(0x84, hex(aid)), tlv(0xA5, prop)));
+    }
+
+    /**
      * The Mastercard MSD GPO: format 2, to the paper's own shape -
      * 77 0A { 82 02 0000, 94 04 08 01 01 00 }. REBUILT from the first
      * attempt (format 1, AIP + 9F6B + 9F6C inline, no AFL at all): that
@@ -2804,6 +2841,25 @@ public class ShadowApduService extends HostApduService {
                     if (topAid != null && topAid.length > 0) {
                         lastPpseTopAid = bytesToHex(topAid);
                         tap("-- script ppse top aid=" + lastPpseTopAid);
+                    }
+                } else if (isSelect) {
+                    // Clause 1: Mastercard's own main AID, mode MSD (1)
+                    // only, and an EXACT match on the selected name, not
+                    // a prefix - curIsPpseSelect already excludes the
+                    // PPSE select above, and an exact match here (rather
+                    // than matchesAid()'s RID-prefix test) keeps Maestro's
+                    // own co-entry SELECT (apduservice.xml routes that AID
+                    // here too, a different, shorter name under the same
+                    // RID) falling through to the generic script line
+                    // untouched - this override is for one specific AID,
+                    // not "anything Mastercard-shaped."
+                    byte[] selName = dataOf(apdu);
+                    boolean mcMsdSelect = "MASTERCARD".equals(activeProfile().name())
+                            && mcMsdMode() == 1
+                            && Arrays.equals(selName, hex(aidFor(activeProfile())));
+                    if (mcMsdSelect) {
+                        body = mastercardMsdFci(aidFor(activeProfile()), labelText());
+                        tap("-- msd: fci rebuilt to table 2.24 shape (no 9f38, 9f2a=02)");
                     }
                 }
 
