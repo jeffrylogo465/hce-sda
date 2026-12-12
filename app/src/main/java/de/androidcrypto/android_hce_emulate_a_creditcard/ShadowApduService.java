@@ -2735,6 +2735,20 @@ public class ShadowApduService extends HostApduService {
                             body = mastercardDualGpo();
                             tap("-- script: dual GPO built from the card, not replayed");
                         } else if (mode == 1) {
+                            // Clause 3: the GPO command's own data field
+                            // must be exactly 83 00 (an empty PDOL
+                            // response - this record carries no PDOL, see
+                            // mastercardMsdGpo()'s own doc) or the tap is
+                            // refused with 6700 outright, before this
+                            // branch's own generic cat(body, SW_OK) tail
+                            // ever runs - a malformed GPO is not a 9000
+                            // with odd bytes in front of it.
+                            byte[] gpoData = dataOf(apdu);
+                            if (!Arrays.equals(gpoData, hex("8300"))) {
+                                tap("!! msd: gpo data field is " + bytesToHex(gpoData)
+                                        + ", need exactly 8300 - refusing");
+                                return SW_MALFORMED;
+                            }
                             // See mastercardMsdGpo()'s own doc.
                             body = mastercardMsdGpo();
                             tap("-- script: MSD GPO built from the card, not replayed");

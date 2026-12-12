@@ -615,6 +615,25 @@ public class ShadowApduServicePpseTest {
     }
 
     /**
+     * Clause 3: the GPO command's own data field must be exactly 83 00
+     * (an empty PDOL response - this record carries no PDOL) or the tap
+     * is refused with 6700 outright - not a 9000 with the wrong bytes in
+     * front of it, which cat(body, SW_OK)'s own generic tail would
+     * otherwise produce for any malformed data field, since that tail
+     * has no way to tell "malformed" from "a normal GPO body."
+     */
+    @Test
+    public void mastercardMsdGpo_rejectsAnyDataFieldOtherThan8300_with6700() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+
+        assertEquals("6700", send("80A800000483001234"));
+    }
+
+    /**
      * mastercardMsdRecord(): SFI 1 rec 1, the record the GPO's AFL above
      * points to. Tag order per clause 5 of the brief this change
      * implements - 9F6C, 9F62, 9F63, 56, 9F64, 9F65, 9F66, 9F6B, 9F67 -
