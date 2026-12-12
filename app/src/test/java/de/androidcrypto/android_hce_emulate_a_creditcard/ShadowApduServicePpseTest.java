@@ -615,6 +615,34 @@ public class ShadowApduServicePpseTest {
     }
 
     /**
+     * FINDING 1: the MSD GPO override used to live entirely inside the
+     * scriptMatch() hit!=null branch, and only fired when the matched
+     * line's own body already looked like Mastercard's 77/82/94 shape
+     * (mastercardShape's own detection) - a custom SCRIPT box line
+     * matching this command's prefix but shaped like anything else
+     * (DEADBEEF here) was served verbatim, with no clause 1/3 coverage
+     * at all. The MSD path is now intercepted ahead of scriptMatch()
+     * entirely for Mastercard's own AID in mode MSD, so a custom line
+     * cannot win this instruction regardless of its own shape - it is
+     * never even consulted.
+     */
+    @Test
+    public void mastercardMsdGpo_isServedEvenWhenACustomScriptLineMatchesItsPrefix() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_script", "80A80000=DEADBEEF9000")
+                .commit();
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+
+        assertEquals("the real MSD GPO must win, not the custom script line",
+                "770A820200009404080101009000",
+                send("80A8000002830000"));
+    }
+
+    /**
      * Clause 3: the GPO command's own data field must be exactly 83 00
      * (an empty PDOL response - this record carries no PDOL) or the tap
      * is refused with 6700 outright - not a 9000 with the wrong bytes in

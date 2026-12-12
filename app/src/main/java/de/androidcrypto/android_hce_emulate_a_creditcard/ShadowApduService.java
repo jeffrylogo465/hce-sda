@@ -2726,6 +2726,68 @@ public class ShadowApduService extends HostApduService {
             else if (ins == 0xAE) nGens++;
             else if (ins == 0x2A) nCccs++;
 
+            // FINDING 1: the MSD path (clause 1's FCI, clause 3's GPO
+            // guard, and the record/CCC builders) used to be reachable
+            // only when scriptMatch() found a line for this exact APDU -
+            // see the mastercardShape detection and the mcMsdSelect block
+            // further down, both inside the hit!=null branch below. A
+            // custom SCRIPT box line, or scripting turned off entirely,
+            // silently fell through to the pre-fix generic path (9F38
+            // still populated in the FCI, no 83 00 guard on the GPO at
+            // all) with no error or warning. Hoisted here, ahead of
+            // scriptMatch() entirely, so mode MSD (1) on Mastercard's own
+            // AID is unconditional for these four instructions - script
+            // only ever serves one this block does not claim.
+            if ("MASTERCARD".equals(activeProfile().name()) && mcMsdMode() == 1) {
+                if (isSelect) {
+                    byte[] selName = dataOf(apdu);
+                    if (Arrays.equals(selName, hex(aidFor(activeProfile())))) {
+                        byte[] out = cat(mastercardMsdFci(aidFor(activeProfile()), labelText()), SW_OK);
+                        tap("-- msd: fci (table 2.24 shape, ahead of script)");
+                        tap("<< " + bytesToHex(out));
+                        trackState(apdu, ins, out);
+                        return out;
+                    }
+                    // PPSE, Maestro's co-entry, a different AID entirely -
+                    // falls through to the ordinary dispatch, unmodified.
+                    // An exact match only, not a prefix: see
+                    // mastercardMsdFci()'s own doc for why.
+                } else if (ins == 0xA8) {
+                    // Clause 3: the data field must be exactly 83 00, or
+                    // refuse outright - see mastercardMsdGpo()'s own doc
+                    // for why a populated 9F38 would otherwise still
+                    // reach here from a terminal reading the OLD FCI.
+                    byte[] gpoData = dataOf(apdu);
+                    if (!Arrays.equals(gpoData, hex("8300"))) {
+                        tap("!! msd: gpo data field is " + bytesToHex(gpoData)
+                                + ", need exactly 8300 - refusing");
+                        return SW_MALFORMED;
+                    }
+                    byte[] out = cat(mastercardMsdGpo(), SW_OK);
+                    watchForStall();
+                    lastGpoSw = "9000";
+                    tap("-- msd: gpo (ahead of script)");
+                    tap("<< " + bytesToHex(out));
+                    trackState(apdu, ins, out);
+                    return out;
+                } else if (ins == 0xB2 && (p2 >> 3) == 1 && p1 == 1) {
+                    // Only SFI 1 record 1 - readRecord()'s own dispatch
+                    // (still reachable below, unreached by this profile/
+                    // mode now) answers anything else.
+                    byte[] out = cat(mastercardMsdRecord(), SW_OK);
+                    tap("-- msd: record sfi=1 rec=1 (ahead of script)");
+                    tap("<< " + bytesToHex(out));
+                    trackState(apdu, ins, out);
+                    return out;
+                } else if (ins == 0x2A) {
+                    byte[] out = mastercardMsdCcc(apdu);
+                    tap("-- msd: ccc (ahead of script)");
+                    tap("<< " + bytesToHex(out));
+                    trackState(apdu, ins, out);
+                    return out;
+                }
+            }
+
             String hit;
             if ((ins & 0xFF) == 0xA8) {
                 hit = sm;
@@ -2764,6 +2826,12 @@ public class ShadowApduService extends HostApduService {
                         // that AFL in place, pointing at the wrong record,
                         // which is why Mastercard never takes that branch
                         // at all, in any of its three modes.
+                        // FINDING 1: mode MSD (1) is no longer handled
+                        // here at all - it is caught unconditionally by
+                        // the early interception above, ahead of
+                        // scriptMatch(), before hit (and so this whole
+                        // branch) is ever reached. Only dual (2) and EMV
+                        // (the else below) still rely on a script line.
                         int mode = mcMsdMode();
                         if (mode == 2) {
                             // "A card that answers whatever the terminal
@@ -2771,24 +2839,6 @@ public class ShadowApduService extends HostApduService {
                             // by this box. See mastercardDualGpo()'s own doc.
                             body = mastercardDualGpo();
                             tap("-- script: dual GPO built from the card, not replayed");
-                        } else if (mode == 1) {
-                            // Clause 3: the GPO command's own data field
-                            // must be exactly 83 00 (an empty PDOL
-                            // response - this record carries no PDOL, see
-                            // mastercardMsdGpo()'s own doc) or the tap is
-                            // refused with 6700 outright, before this
-                            // branch's own generic cat(body, SW_OK) tail
-                            // ever runs - a malformed GPO is not a 9000
-                            // with odd bytes in front of it.
-                            byte[] gpoData = dataOf(apdu);
-                            if (!Arrays.equals(gpoData, hex("8300"))) {
-                                tap("!! msd: gpo data field is " + bytesToHex(gpoData)
-                                        + ", need exactly 8300 - refusing");
-                                return SW_MALFORMED;
-                            }
-                            // See mastercardMsdGpo()'s own doc.
-                            body = mastercardMsdGpo();
-                            tap("-- script: MSD GPO built from the card, not replayed");
                         } else {
                             // Build the response from the card instead of replaying the
                             // canned line - see mastercardGpoFromCard()'s own doc
@@ -2842,26 +2892,12 @@ public class ShadowApduService extends HostApduService {
                         lastPpseTopAid = bytesToHex(topAid);
                         tap("-- script ppse top aid=" + lastPpseTopAid);
                     }
-                } else if (isSelect) {
-                    // Clause 1: Mastercard's own main AID, mode MSD (1)
-                    // only, and an EXACT match on the selected name, not
-                    // a prefix - curIsPpseSelect already excludes the
-                    // PPSE select above, and an exact match here (rather
-                    // than matchesAid()'s RID-prefix test) keeps Maestro's
-                    // own co-entry SELECT (apduservice.xml routes that AID
-                    // here too, a different, shorter name under the same
-                    // RID) falling through to the generic script line
-                    // untouched - this override is for one specific AID,
-                    // not "anything Mastercard-shaped."
-                    byte[] selName = dataOf(apdu);
-                    boolean mcMsdSelect = "MASTERCARD".equals(activeProfile().name())
-                            && mcMsdMode() == 1
-                            && Arrays.equals(selName, hex(aidFor(activeProfile())));
-                    if (mcMsdSelect) {
-                        body = mastercardMsdFci(aidFor(activeProfile()), labelText());
-                        tap("-- msd: fci rebuilt to table 2.24 shape (no 9f38, 9f2a=02)");
-                    }
                 }
+                // FINDING 1: clause 1's FCI override used to live here,
+                // behind an isSelect/mcMsdSelect check - deleted, not
+                // left inert, now that the early interception above
+                // (ahead of scriptMatch() entirely) catches that exact
+                // case unconditionally before hit is ever computed.
 
                 // THE AC WAS MACED OVER NOTHING HERE. The profile builds the GPO
                 // with an AC over an empty field, so a scripted tap handed the
@@ -3637,6 +3673,11 @@ public class ShadowApduService extends HostApduService {
         // serve alone, so this has to know the mode, not just "is this
         // MSD-ish." Routed by the SFI the terminal itself asked for,
         // never by this box past the GPO - see mastercardDualGpo()'s doc.
+        // FINDING 1: mode MSD (1) is no longer handled here at all - the
+        // early interception in processCommandApdu (ahead of
+        // scriptMatch() entirely) now catches sfi=1/rec=1 unconditionally
+        // for this profile in that mode, before this method is ever
+        // called for that case. Only dual (2) still reaches here.
         if ("MASTERCARD".equals(activeProfile().name())) {
             int mcMode = mcMsdMode();
             if (mcMode == 2) {
@@ -3648,9 +3689,6 @@ public class ShadowApduService extends HostApduService {
                     tap("-- rec sfi=2 rec=1 (mastercard dual: emv)");
                     return cat(mastercardDualEmvRecord(), SW_OK);
                 }
-            } else if (mcMode == 1 && sfi == 1 && rec == 1) {
-                tap("-- rec sfi=1 rec=1 (mastercard msd)");
-                return cat(mastercardMsdRecord(), SW_OK);
             }
         }
 
