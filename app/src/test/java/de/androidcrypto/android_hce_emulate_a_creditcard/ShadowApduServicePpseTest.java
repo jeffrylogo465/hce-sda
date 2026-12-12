@@ -616,36 +616,32 @@ public class ShadowApduServicePpseTest {
 
     /**
      * mastercardMsdRecord(): SFI 1 rec 1, the record the GPO's AFL above
-     * points to. Tag order is the paper's own, not this class's usual
-     * tag-number order - 9F6C, 9F62, 9F63, 56, 9F64, 9F65, 9F66, 9F6B,
-     * 9F67 - pinned exactly as given.
+     * points to. Tag order per clause 5 of the brief this change
+     * implements - 9F6C, 9F62, 9F63, 56, 9F64, 9F65, 9F66, 9F6B, 9F67 -
+     * pinned exactly as given, then 9F69{9F6A} and the self-sufficiency
+     * addendum's 57/5F24 appended, since that order list has no slot for
+     * them (see mastercardMsdRecord()'s own doc on why they are kept).
      *
-     * 9F6C = 0001 here, NOT the FFFF the first attempt at the (reverted)
-     * GPO-level field used - that came from a real card's own key-chain
-     * record read as a plausible stand-in; 0001 is the paper's own value
-     * for this field and supersedes it.
+     * CORRECTED FROM THIS TEST'S OWN EARLIER VALUES: 9F62/9F65 (PCVC3) go
+     * from zeroed to 000000000038/0038, and 9F63/9F66 (PUNATC) from
+     * 00000000F000/1E00 to 00000000FE00/1FC0 - the old values claimed "no
+     * CVC3 embedded," which was true when mastercardMsdCcc() was a flat
+     * placeholder; it now computes a real one and patches it into these
+     * same tracks (see mastercardMsdCcc_withRealKeyMaterial... below), so
+     * the bitmaps have to say where it is. 9F64/9F67 (NATC) stay 04,
+     * unchanged - already correct.
      *
-     * 9F62 and 9F65 are ZEROED (000000000000 / 0000), not the paper's
-     * literal 000000000038 / 0038 - see mastercardMsdRecord()'s own doc
-     * for why: those name how many CVC3 digits are embedded in track 2
-     * and where, and nothing here embeds one or computes a real CVC3
-     * (mastercardMsdCcc() is a flat 9F61 0000). Serving 38 with nothing
-     * to back it is a guaranteed mismatch, every tap; zero means no CVC3
-     * digits embedded, so there is nothing for the host to check at all.
+     * Track 1 (56) is now DD PRE-FILLED (MsdTrack.track1(), 45 zeros then
+     * F) instead of the bare "B4111111111111111^^3112201" with no DD at
+     * all this test used to pin - clause 6 of the brief, and the gap
+     * MsdTrack.java exists to close; see that class's own doc. Track 2
+     * (9F6B) is unchanged in content (same 13-zeros-plus-F shape), now
+     * built by MsdTrack.track2() instead of the deleted
+     * mastercardMsdTrack2() but byte-identical for this PAN.
      *
-     * Track 1 (56) was not given literal bytes the way every other tag
-     * here was - built from this profile's default PAN/holder(null)/
-     * expiry/service: "B4111111111111111^^3112201". Track 2 (9F6B) is
-     * PAN + D + expiry(YYMM) + service + 13 zeros + a single F - not
-     * F-padding to a fixed width, the fixed discretionary shape the paper
-     * gives, and for this 16-digit default PAN it lands on exactly 19
-     * bytes with nothing left over.
-     *
-     * 57 and 5F24 (added by the self-sufficiency addendum): 57 is the
-     * SAME bytes as 9F6B - mastercardMsdTrack2()'s own zeros shape, not
-     * track2()'s box-driven value - so a kernel reading SFI 1 alone
-     * finds a PAN and expiry without needing SFI 2 at all. No 9F4A - SFI
-     * 1 is never the ODA-flagged record, single-mode or dual.
+     * Expected bytes computed with a throwaway script mirroring this
+     * exact TLV/BCD construction, not hand-transcribed - see this
+     * change's own commit message for why.
      */
     @Test
     public void mastercardMsdRecord_sfi1Rec1_byteExact() {
@@ -656,36 +652,13 @@ public class ShadowApduServicePpseTest {
         send(SELECT_A0000000041010);
         send("80A8000002830000");
 
-        assertEquals("70769F6C0200019F62060000000000009F630600000000F000"
-                        + "561A42343131313131313131313131313131315E5E333131323230319F6401049F650200009F66021E009F6B134111111111111111D31122010000000000000F"
+        assertEquals("7081AB9F6C0200019F62060000000000389F630600000000FE00"
+                        + "564842343131313131313131313131313131315E5E3331313232303130303030303030303030303030303030303030303030303030303030303030303030303030303030303030303046"
+                        + "9F6401049F650200389F66021FC0"
+                        + "9F6B134111111111111111D31122010000000000000F"
+                        + "9F6701049F69049F6A0104"
                         + "57134111111111111111D31122010000000000000F"
-                        + "5F24033112019F670104"
-                        + "9000",
-                send("00B2010C00"));
-    }
-
-    /**
-     * mastercardMsdTrack1()'s discretionary field: the same shared
-     * "discretionary" box track2() reads for tag 57, confirmed against
-     * the paper's own B+PAN+^+name+^+expiry+service+discretionary order.
-     * Only 56 (track 1) changes length here - 9F6B (track 2) has its own
-     * fixed 13-zeros-plus-F discretionary, unrelated to this box.
-     */
-    @Test
-    public void mastercardMsdRecord_track1DiscretionaryBox_isAppended() {
-        setProfile("MASTERCARD");
-        setMsd(true);
-        Prefs.get(RuntimeEnvironment.getApplication()).edit()
-                .putString("card0_discretionary", "789").commit();
-        start();
-        send(SELECT_PPSE);
-        send(SELECT_A0000000041010);
-        send("80A8000002830000");
-
-        assertEquals("70799F6C0200019F62060000000000009F630600000000F000"
-                        + "561D42343131313131313131313131313131315E5E333131323230313738399F6401049F650200009F66021E009F6B134111111111111111D31122010000000000000F"
-                        + "57134111111111111111D31122010000000000000F"
-                        + "5F24033112019F670104"
+                        + "5F2403311201"
                         + "9000",
                 send("00B2010C00"));
     }
@@ -907,11 +880,12 @@ public class ShadowApduServicePpseTest {
 
     /**
      * Dual mode's SFI 1 rec 1 is mastercardMsdRecord() - the SAME
-     * method, and the SAME bytes, mastercardMsdRecord_sfi1Rec1_byteExact()
-     * already pins for single-mode MSD (mcMsdMode()==1); routed by SFI,
-     * not rebuilt. Also confirms the self-sufficiency addendum directly
-     * on the dual-mode path: 57 and 5F24 present, 9F4A absent - SFI 1 is
-     * never the ODA-flagged record.
+     * method, and (as of clauses 2/5/6 of this change's own brief) the
+     * SAME bytes mastercardMsdRecord_sfi1Rec1_byteExact() already pins
+     * for single-mode MSD (mcMsdMode()==1); routed by SFI, not rebuilt.
+     * Also confirms the self-sufficiency addendum directly on the
+     * dual-mode path: 57 and 5F24 present, 9F4A absent - SFI 1 is never
+     * the ODA-flagged record.
      */
     @Test
     public void mastercardDualSfi1Record_isTheUnchangedMsdRecord_byteExact() {
@@ -923,10 +897,13 @@ public class ShadowApduServicePpseTest {
         send("80A8000002830000");
 
         String resp = send("00B2010C00");
-        assertEquals("70769F6C0200019F62060000000000009F630600000000F000"
-                        + "561A42343131313131313131313131313131315E5E333131323230319F6401049F650200009F66021E009F6B134111111111111111D31122010000000000000F"
+        assertEquals("7081AB9F6C0200019F62060000000000389F630600000000FE00"
+                        + "564842343131313131313131313131313131315E5E3331313232303130303030303030303030303030303030303030303030303030303030303030303030303030303030303030303046"
+                        + "9F6401049F650200389F66021FC0"
+                        + "9F6B134111111111111111D31122010000000000000F"
+                        + "9F6701049F69049F6A0104"
                         + "57134111111111111111D31122010000000000000F"
-                        + "5F24033112019F670104"
+                        + "5F2403311201"
                         + "9000",
                 resp);
         assertTrue("57 (track2-shaped) must be present", resp.contains("57134111"));

@@ -301,6 +301,22 @@ public class ShadowApduService extends HostApduService {
     private int mcGenAcCount;
     private byte mcFirstGenAcCid;
 
+    /**
+     * Mastercard MSD's own per-transaction track copies, seeded once by
+     * mastercardMsdGpo() and read (not rebuilt) by mastercardMsdRecord().
+     *
+     * mastercardMsdRecord() used to rebuild both tracks from the profile's
+     * own fields on every call - fine for a record that is only ever read
+     * once, but mastercardMsdCcc() patches the CVC3/ATC digits INTO a
+     * track copy (see MsdTrack.patchCvc3Track1/2, patchAtcTrack1/2), and a
+     * rebuild-on-every-call record would have thrown that patch away on
+     * any re-read in the same tap (dual mode's own SFI 1 is exactly that
+     * re-read case). Reset in resetTransaction(), same as every other
+     * per-tap field here.
+     */
+    private byte[] mcMsdTrack1Buf;
+    private byte[] mcMsdTrack2Buf;
+
     private byte[] capturedIad;
     private String gpoCid = "";
 
@@ -1060,6 +1076,8 @@ public class ShadowApduService extends HostApduService {
         scriptHits = 0;
         mcGenAcCount = 0;
         mcFirstGenAcCid = 0;
+        mcMsdTrack1Buf = null;
+        mcMsdTrack2Buf = null;
         atcUsedByCcc = false;
         sawPpse = false;
         clearApplicationState();
@@ -2157,6 +2175,17 @@ public class ShadowApduService extends HostApduService {
     private byte[] mastercardMsdGpo() {
         byte[] aip = hex(Profiles.AIP_MSD);
 
+        // Seeds the per-transaction track buffers MsdTrack.java builds -
+        // DD pre-filled with zeros then one F pad digit/nibble - so
+        // mastercardMsdRecord() and mastercardMsdCcc() share the SAME
+        // bytes for the rest of this tap, instead of each rebuilding its
+        // own copy from the profile. See mcMsdTrack1Buf's own doc.
+        String yymm = expiry6().substring(0, 4);
+        byte[] h = holder();
+        String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
+        mcMsdTrack1Buf = MsdTrack.track1(pan(), yymm, service(), name);
+        mcMsdTrack2Buf = MsdTrack.track2(pan(), yymm, service());
+
         tap("-- msd: mastercard gpo aip=" + bytesToHex(aip) + " afl=08010100");
 
         return tlv(0x77, cat(
@@ -2191,73 +2220,9 @@ public class ShadowApduService extends HostApduService {
     }
 
     /**
-     * Track 2 Equivalent Data (9F6B) for mastercardMsdRecord(): PAN + D +
-     * expiry(YYMM) + service + discretionary, the same field order
-     * track2() already uses for tag 57 - but NOT that method, and no box
-     * read at all: the discretionary digits here are fixed, not typed.
-     *
-     * DISCRETIONARY IS 13 ZEROS THEN A SINGLE F, not F-padding to a fixed
-     * field width the way the first (reverted) attempt at this GPO padded
-     * a typed box. For a 16-digit PAN that totals PAN(16) + D(1) + YYMM(4)
-     * + service(3) + 0000000000000(13) + F(1) = 38 digits, 19 bytes,
-     * matching 9F6B's own length (13 hex) with nothing left over to pad.
-     *
-     * DELIBERATELY NOT READING THE "discretionary" BOX: 9F6B here is a
-     * template, overwritten by the terminal per the bitmap tags (9F62/
-     * 9F65 and friends) at whatever digit positions those bitmaps name -
-     * with 9F62/9F65 both zeroed (no CVC3 embedded, see mastercardMsdRecord()'s
-     * own doc), nothing gets written back into it at all, so whatever
-     * sits here is never read as live data either way. Zeros are
-     * correct for a template nothing writes into. The "discretionary"
-     * box's only two live effects on this path are mastercardMsdTrack1()'s
-     * own tail (read directly) and MainActivity.armMsdCard()'s ATC seed
-     * (the UI parses it as CSC+embedded-ATC for its own, separate
-     * legacy-script arming path) - neither reaches this method.
-     *
-     * The generic skeleton-Track-2 packer (PAN D YYMM SVC DD, EmvCrypto's
-     * own msdTrack2()) was deleted as dead code - never called. This
-     * method is the one live shape; EmvCrypto no longer carries a copy.
-     */
-    private byte[] mastercardMsdTrack2() {
-        String t = pan() + "D" + expiry6().substring(0, 4)
-                + service() + "0000000000000" + "F";
-        if (t.length() % 2 != 0) t += "F";
-        return hex(t);
-    }
-
-    /**
-     * Track 1 Data (56) for mastercardMsdRecord(): B + PAN + ^ + name + ^
-     * + expiry(YYMM) + service + discretionary - confirmed against the
-     * paper's own field order. Minus the physical-stripe start/end
-     * sentinels (% and ?) and LRC - EMV's own tag 56 carries the logical
-     * content, not the magnetic framing.
-     *
-     * Built from this profile's own PAN/holder/expiry/service fields (the
-     * same ones track2()/syntheticRecord() already read) and the shared
-     * "discretionary" box track2()'s own synthesis branch reads for tag 57
-     * - digits only, same cleaning rule. holder() null (no name typed)
-     * serves an empty name field between the two carets, not an invented
-     * one; an empty "discretionary" box serves no trailing digits at all,
-     * same reasoning.
-     */
-    private byte[] mastercardMsdTrack1() {
-        byte[] h = holder();
-        String name = h == null ? "" : new String(h, java.nio.charset.StandardCharsets.ISO_8859_1);
-        // Discretionary is the same "discretionary" box track2()'s own
-        // synthesis branch reads for tag 57 - digits only, same cleaning
-        // rule, one box shared by both tracks rather than a second,
-        // Track-1-specific field. Empty by default, so the default/pinned
-        // shape is unchanged from before this field existed.
-        String disc = p("discretionary", "").replaceAll("[^0-9]", "");
-        String t = "B" + pan() + "^" + name + "^" + expiry6().substring(0, 4) + service() + disc;
-        return t.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
-    }
-
-    /**
      * The three-digit service code, as track2() already reads it, factored
-     * out so mastercardMsdTrack1()/mastercardMsdTrack2() share the exact
-     * same value track2() itself would use for tag 57 - one box, one
-     * reading of it.
+     * out so this profile's own fields and track2() itself share the same
+     * value for tag 57 - one box, one reading of it.
      */
     private String service() {
         String svc = p("service", "201").replaceAll("[^0-9]", "");
@@ -2267,59 +2232,71 @@ public class ShadowApduService extends HostApduService {
 
     /**
      * The MSD record mastercardMsdGpo()'s AFL sends the terminal to - SFI
-     * 1, record 1, format exactly as the paper gives it: 9F6C, 9F62, 9F63,
-     * 56 (track 1), 9F64, 9F65, 9F66, 9F6B (track 2), 9F67, in that order -
-     * byte-exact, not reordered to this class's usual tag-number sequence.
+     * 1, record 1, format per PayPass M/Chip Reader Card Application
+     * Interface Spec v2.0 Table 4.1 / clause 5 of this change's own
+     * brief: 9F6C, 9F62, 9F63, 56 (track 1), 9F64, 9F65, 9F66, 9F6B
+     * (track 2), 9F67, in that order - byte-exact, not reordered to this
+     * class's usual tag-number sequence. 9F69/9F6A (the UDOL, naming the
+     * CCC data field as exactly 4 bytes), then 57 and 5F24 (the
+     * self-sufficiency addendum below) are appended after, since the
+     * brief's own order list has no slot for them.
      *
-     * 9F6C here is 0001, NOT the FFFF the first (reverted) attempt at this
-     * GPO used - that value came from a real card's key-chain record
-     * (inter_claudiones.credito.json) read as a plausible stand-in; 0001
-     * is what the paper itself specifies for this field, and supersedes
-     * it. 9F63/9F64/9F66/9F67 are literal constants from the same
-     * source - this app has no per-card basis to vary them yet.
+     * 9F6C is 0001, the paper's own value. 9F62/9F63 (PCVC3/PUNATC,
+     * track 1) are 000000000038/00000000FE00 and 9F65/9F66 (same,
+     * track 2) are 0038/1FC0 - corrected from this method's earlier,
+     * wrong values (9F62/9F65 zeroed, meaning "no CVC3 embedded"): with
+     * mastercardMsdCcc() now computing a real CVC3 and patching it into
+     * the track copies below (see MsdTrack's own doc for the exact bit
+     * positions these bitmaps decode to), zeroing them back out would
+     * leave the embedded CVC3 unreachable - a kernel would have no bitmap
+     * telling it where to find digits that are, in fact, there. 9F64 and
+     * 9F67 (NATC, the ATC digit count for each track) stay 04 - unchanged,
+     * already correct.
      *
-     * 9F62 and 9F65 are ZEROED, not the paper's literal 000000000038 /
-     * 0038: those name how many CVC3 digits are embedded in track 2 and
-     * where - 38 (decimal 56, a bit offset) says some are. This record's
-     * own 9F6B carries none (track2()'s discretionary is the fixed
-     * 13-zeros-plus-F shape, not a slot for a real digit), and
-     * mastercardMsdCcc() returns a flat 9F61 0000 - no computed CVC3 at
-     * all. Serving 38 here while nothing backs it means the host finds
-     * SOME digits sitting in track2 at that offset (whatever padding or
-     * expiry/service happens to land there) and reads them as a CVC3
-     * that was never meant to be one - a GUARANTEED mismatch against
-     * 9F61's 0000, every tap. Zero here, instead: no CVC3 digits
-     * embedded, so the host has nothing to check at all - the CVC3 is
-     * absent, not wrong.
+     * READS THE PER-TRANSACTION BUFFERS, DOES NOT REBUILD: mcMsdTrack1Buf/
+     * mcMsdTrack2Buf are seeded once by mastercardMsdGpo() (DD pre-filled
+     * with zeros, via MsdTrack.track1()/track2()) and then only ever
+     * patched by mastercardMsdCcc(), never rebuilt here - a rebuild on
+     * every call would discard that patch on any re-read in the same tap
+     * (dual mode's own SFI 1 is exactly that case). The defensive seed
+     * below only runs if this is somehow called before a GPO in the same
+     * tap (should not happen on the real dispatch path, but a null buffer
+     * read as a record would be worse than a redundant seed).
      */
     private byte[] mastercardMsdRecord() {
-        byte[] track1 = mastercardMsdTrack1();
-        byte[] track2 = mastercardMsdTrack2();
+        if (mcMsdTrack1Buf == null || mcMsdTrack2Buf == null) {
+            tap("!! msd: record read before gpo seeded the track buffers - seeding now");
+            String yymm = expiry6().substring(0, 4);
+            byte[] h = holder();
+            String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
+            mcMsdTrack1Buf = MsdTrack.track1(pan(), yymm, service(), name);
+            mcMsdTrack2Buf = MsdTrack.track2(pan(), yymm, service());
+        }
 
-        tap("-- msd: mastercard record track1=" + bytesToHex(track1)
-                + " track2=" + bytesToHex(track2));
+        tap("-- msd: mastercard record track1=" + bytesToHex(mcMsdTrack1Buf)
+                + " track2=" + bytesToHex(mcMsdTrack2Buf));
 
         return tlv(0x70, cat(
                 tlv(0x9F6C, hex("0001")),
-                tlv(0x9F62, hex("000000000000")),
-                tlv(0x9F63, hex("00000000F000")),
-                tlv(0x56, track1),
+                tlv(0x9F62, hex("000000000038")),
+                tlv(0x9F63, hex("00000000FE00")),
+                tlv(0x56, mcMsdTrack1Buf),
                 tlv(0x9F64, hex("04")),
-                tlv(0x9F65, hex("0000")),
-                tlv(0x9F66, hex("1E00")),
-                tlv(0x9F6B, track2),
+                tlv(0x9F65, hex("0038")),
+                tlv(0x9F66, hex("1FC0")),
+                tlv(0x9F6B, mcMsdTrack2Buf),
+                tlv(0x9F67, hex("04")),
+                tlv(0x9F69, tlv(0x9F6A, hex("04"))),
                 // Self-sufficiency addendum: a kernel reading SFI 1 alone
                 // (dual mode's MSD half, or single-mode MSD) must still
-                // find a PAN and expiry - 57 here is mastercardMsdTrack2()'s
-                // own zeros shape (the SAME bytes as 9F6B above), NOT
-                // track2()'s box-driven value, which belongs to
-                // mastercardDualEmvRecord()'s own 57 at SFI 2. No 9F4A
-                // here - that tag belongs to SFI 2 only, the ODA-flagged
-                // record; SFI 1 is never claimed for offline data
-                // authentication, in any mode.
-                tlv(0x57, track2),
-                tlv(0x5F24, hex(expiry6())),
-                tlv(0x9F67, hex("04"))));
+                // find a PAN and expiry - 57 here is the SAME bytes as
+                // 9F6B above (mcMsdTrack2Buf), NOT track2()'s box-driven
+                // value, which belongs to mastercardDualEmvRecord()'s own
+                // 57 at SFI 2. No 9F4A here - that tag belongs to SFI 2
+                // only, the ODA-flagged record; SFI 1 is never claimed for
+                // offline data authentication, in any mode.
+                tlv(0x57, mcMsdTrack2Buf),
+                tlv(0x5F24, hex(expiry6()))));
     }
 
     /**
@@ -2358,7 +2335,7 @@ public class ShadowApduService extends HostApduService {
      * 9F60 02 0000, 9F36 02 <ATC> } - zero CVC3s for both tracks, the real
      * ATC. No key material, no UN extraction, no 3DES - ccc() already has
      * all of that built and tested for the box-driven MSD record; wiring
-     * it to this one is later work, not this cell's.
+     * it to this one is the next step of this change (see clauses 8/9).
      */
     private byte[] mastercardMsdCcc() {
         String atc = txnAtc();
