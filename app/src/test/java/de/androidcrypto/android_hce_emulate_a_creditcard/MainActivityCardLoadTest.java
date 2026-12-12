@@ -544,6 +544,33 @@ public class MainActivityCardLoadTest {
     }
 
     /**
+     * The bug onResume()'s own atccommitted guard does NOT cover: a tap
+     * does not pause this activity, so that guard never runs between two
+     * taps in the same session - only a background/foreground cycle
+     * triggers it. Editing ANY other box (etLabel here, nothing to do
+     * with the ATC) still schedules a collect() 250ms later, and collect()
+     * used to write the box's stale, pre-tap ATC straight back over
+     * "card0_atc" - the exact pref ShadowApduService.nextAtc() reads for
+     * the NEXT tap - undoing the service's own live advance with no
+     * resume in between at all. Fixed by giving collect() the same
+     * atccommitted-vs-box guard onResume() already has.
+     */
+    @Test
+    public void collect_defersToAtccommitted_whenAnUnrelatedEditSchedulesOne() {
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_atccommitted", "0005").commit();
+
+        EditText etLabel = activity.findViewById(R.id.etLabel);
+        type(etLabel, "TESTLABEL");
+
+        assertEquals("the box must catch up to what the service already committed",
+                "0005", etAtc.getText().toString());
+        assertEquals("the pref nextAtc() reads for the next tap must not regress",
+                "0005", Prefs.get(RuntimeEnvironment.getApplication())
+                        .getString("card0_atc", "<none>"));
+    }
+
+    /**
      * The direct save path, not just applyDump()'s own dual-mode-default
      * block: type MSD 2 into the box by hand, Save, and confirm BOTH the
      * persisted pref and the SERVICE's own resolved mode are dual - not

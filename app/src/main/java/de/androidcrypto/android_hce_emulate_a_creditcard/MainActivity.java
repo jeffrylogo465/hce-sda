@@ -1790,7 +1790,30 @@ public class MainActivity extends AppCompatActivity {
         putIfChanged(e, key(i, "aip"), t(etAip).toUpperCase());
         putIfChanged(e, key(i, "afl"), t(etAfl).toUpperCase());
         putIfChanged(e, key(i, "cid"), t(etCid).toUpperCase());
-        putIfChanged(e, key(i, "atc"), t(etAtc).toUpperCase());
+        // FIX: this used to write t(etAtc) straight through, unguarded - the
+        // service commits "atc" and "atccommitted" together on every real
+        // tap (ShadowApduService.commitAtc()), but a tap does not pause this
+        // activity, so onResume()'s own atccommitted-vs-box check (the one
+        // place that was already defending this) never runs between taps.
+        // Any edit to ANY other box still schedules a collect() 250ms later
+        // (scheduleCollect(), every field's own watcher), and that collect()
+        // wrote the box's now-stale pre-tap ATC straight back over the
+        // pref the service had just advanced - undoing the live increment
+        // before the next tap could read it, so every tap after the first
+        // reused the same counter. Same guard onResume() already applies,
+        // here too: atccommitted is only ever written by the service, so a
+        // collect() defers to it exactly like a resume does, and refreshes
+        // the box to match reality instead of leaving it showing a value
+        // that is no longer what either the pref or the service agree on.
+        String atcCommitted = prefs.getString(key(i, "atccommitted"), "");
+        String atcBox = t(etAtc).toUpperCase();
+        if (!atcCommitted.isEmpty() && !atcCommitted.equals(atcBox)) {
+            binding = true;
+            etAtc.setText(atcCommitted);
+            binding = false;
+            atcBox = atcCommitted;
+        }
+        putIfChanged(e, key(i, "atc"), atcBox);
         putIfChanged(e, key(i, "arqc"), t(etArqc).toUpperCase());
         putIfChanged(e, key(i, "iad"), t(etIad).toUpperCase());
         putIfChanged(e, key(i, "cvmlist"), t(etCvmlist).toUpperCase());
