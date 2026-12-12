@@ -2112,16 +2112,30 @@ public class ShadowApduService extends HostApduService {
     }
 
     /**
+     * Mastercard AIP for the dedicated MSD GPO below: 58 40, NOT
+     * Profiles.AIP_MSD (00 00 - still what Visa/Amex read for their own
+     * MSD paths, see that constant's own doc). This briefly WAS
+     * Profiles.AIP_MSD too, unifying Mastercard with Visa/Amex - a real
+     * tap served 00 00 here and the kernel stopped dead right after the
+     * GPO response: no READ RECORD, no GENERATE AC, nothing. 58 40 is
+     * reinstated as its own literal rather than risking Visa/Amex's own
+     * (still-untested) AIP_MSD move by special-casing Mastercard inside
+     * that shared constant. Byte 1 CV+TRM+SDA, byte 2 the mag-stripe-mode
+     * bit - the same shape this constant always had before the brief
+     * unification.
+     */
+    private static final String AIP_MC_MSD = "5840";
+
+    /**
      * Dual mode's AIP byte 2, driven by the "dualbias" box - NOT a fixed
      * constant: a real terminal that refuses 0xC0 (both capability bits
      * at once) needs a way out that does not require a rebuild. "msd" ->
-     * 0x40 alone (the mag-stripe-mode bit); "emv" -> 0x80 alone (AIP_MC's
+     * 0x40 alone (AIP_MC_MSD's own bit); "emv" -> 0x80 alone (AIP_MC's
      * own bit); anything else (empty, the untouched default) -> 0xC0,
      * both bits claimed together - 0x80 | 0x40. Byte 1 is always 0x58,
-     * CV+TRM+SDA - dual mode's own claim, decoupled from both AIP_MC
-     * (which no longer claims SDA, see its own doc) and from
-     * Profiles.AIP_MSD (the single-mode MSD GPO below reads that instead;
-     * dual mode keeps its own literal, unaffected by either one changing).
+     * the same CV+TRM+SDA shape AIP_MC_MSD claims - dual mode keeps its
+     * own literal either way, unaffected by AIP_MC_MSD's own value
+     * changing (it did, see that constant's own doc).
      */
     private byte dualAipByte2() {
         String v = p("dualbias", "").trim();
@@ -2132,7 +2146,7 @@ public class ShadowApduService extends HostApduService {
 
     /**
      * The Mastercard MSD GPO: format 2, to the paper's own shape -
-     * 77 0A { 82 02 0000, 94 04 08 01 01 00 }. REBUILT from the first
+     * 77 0A { 82 02 5840, 94 04 08 01 01 00 }. REBUILT from the first
      * attempt (format 1, AIP + 9F6B + 9F6C inline, no AFL at all): that
      * shape was this app's own guess at a single-round-trip MSD exchange,
      * not what the spec actually calls for. The real shape is format 2
@@ -2141,21 +2155,22 @@ public class ShadowApduService extends HostApduService {
      * - READ RECORD is NOT skipped after all; mastercardMsdRecord() is
      * what the AFL sends the terminal to.
      *
-     * AIP moved from the former AIP_MC_MSD (58 40 - CV+TRM+SDA, byte 2
-     * the mag-stripe bit) to Profiles.AIP_MSD (00 00 - claims nothing at
-     * all), the same constant every other network's MSD path now reads.
-     * Byte 2 clear is still what selects MSD under Mastercard's own
-     * kernel (0x80 is the EMV-mode bit - see AIP_MC's own doc), so 0000
-     * keeps that selection; byte 1 dropping CV/TRM/SDA too is the one
-     * real behaviour change - untested against a real terminal as of
-     * this commit, same caveat as every other network's AIP_MSD move.
-     * This method still reads the constant directly, not through
-     * CardProfile.msdAip(): Mastercard's three-way GPO split (see the
-     * mastercardShape branch in processCommandApdu) never reaches the
-     * generic msdAip()-masking branch, in any of its three modes.
+     * AIP BRIEFLY MOVED TO Profiles.AIP_MSD (00 00), unifying this with
+     * Visa/Amex's own MSD AIP, and WAS REVERTED: a real tap served 00 00
+     * here and the kernel stopped dead right after this GPO response -
+     * no READ RECORD, no GENERATE AC, the tap simply ended. Byte 2 clear
+     * was never the suspect (0x80 is the EMV-mode bit under Mastercard's
+     * own kernel, and clearing it is exactly what MSD wants regardless of
+     * byte 1 - see AIP_MC's own doc); byte 1 dropping CV/TRM/SDA entirely
+     * is what AIP_MC_MSD's reinstated 0x58 undoes. This method reads
+     * AIP_MC_MSD directly, not through CardProfile.msdAip() (same as
+     * before the brief unification): Mastercard's three-way GPO split
+     * (see the mastercardShape branch in processCommandApdu) never
+     * reaches the generic msdAip()-masking branch, in any of its three
+     * modes.
      */
     private byte[] mastercardMsdGpo() {
-        byte[] aip = hex(Profiles.AIP_MSD);
+        byte[] aip = hex(AIP_MC_MSD);
 
         tap("-- msd: mastercard gpo aip=" + bytesToHex(aip) + " afl=08010100");
 

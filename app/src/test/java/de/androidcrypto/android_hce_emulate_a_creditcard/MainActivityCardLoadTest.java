@@ -630,9 +630,10 @@ public class MainActivityCardLoadTest {
             svc.processCommandApdu(Hex.hex("00A404000E325041592E5359532E4444463031"), null);
             svc.processCommandApdu(Hex.hex("00A4040007A0000000041010"), null);
             String gpo = Hex.toHex(svc.processCommandApdu(Hex.hex("80A8000002830000"), null));
-            assertTrue("resolved mode must be single-mode MSD - AIP 0000 (Profiles.AIP_MSD), "
-                            + "one-entry AFL: " + gpo,
-                    gpo.startsWith("770A82020000940408010100"));
+            assertTrue("resolved mode must be single-mode MSD - AIP 5840 (AIP_MC_MSD, "
+                            + "reverted from Profiles.AIP_MSD after a real tap stopped dead at "
+                            + "GPO), one-entry AFL: " + gpo,
+                    gpo.startsWith("770A82025840940408010100"));
         }
 
         type(etMsd, "0");

@@ -597,10 +597,11 @@ public class ShadowApduServicePpseTest {
      * and the terminal reads it via READ RECORD; this was never the
      * single-round-trip exchange the first attempt assumed.
      *
-     * AIP is now Profiles.AIP_MSD (00 00), not the former AIP_MC_MSD
-     * (58 40) - one shared "claim nothing" MSD constant across every
-     * network instead of a Mastercard-only literal. See that constant's
-     * own doc and mastercardMsdGpo()'s for why.
+     * AIP is AIP_MC_MSD (58 40) - briefly unified with Visa/Amex's shared
+     * Profiles.AIP_MSD (00 00), then reverted: a real tap served 00 00
+     * here and the kernel stopped dead right after this GPO response, no
+     * READ RECORD, no GENERATE AC. See AIP_MC_MSD's own doc and
+     * mastercardMsdGpo()'s for the full history.
      */
     @Test
     public void mastercardMsdGpo_isFormat2WithAFLPointingAtSfi1Rec1_byteExact() {
@@ -610,8 +611,31 @@ public class ShadowApduServicePpseTest {
         send(SELECT_PPSE);
         send(SELECT_A0000000041010);
 
-        assertEquals("770A820200009404080101009000",
+        assertEquals("770A820258409404080101009000",
                 send("80A8000002830000"));
+    }
+
+    /**
+     * REGRESSION GUARD: Mastercard's MSD GPO must NOT serve Profiles.AIP_MSD
+     * (00 00) - a real tap served exactly that AIP here and the kernel
+     * stopped dead right after this GPO response, no READ RECORD, no
+     * GENERATE AC. 58 40 (AIP_MC_MSD) is what mastercardMsdGpo() must keep
+     * serving unless a later tap says otherwise; this exists specifically
+     * so a future "unify the MSD AIPs again" change fails loudly here
+     * instead of silently re-breaking a real terminal.
+     */
+    @Test
+    public void mastercardMsdGpo_neverServesTheSharedAipMsd_realTapStoppedDeadThere() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+
+        String gpo = send("80A8000002830000");
+        assertFalse("must not serve Profiles.AIP_MSD (0000) - a real tap stopped dead at GPO "
+                        + "with exactly this AIP: " + gpo,
+                gpo.startsWith("770A820200009404080101009000"));
     }
 
     /**
@@ -647,7 +671,7 @@ public class ShadowApduServicePpseTest {
         send(SELECT_A0000000041010);
 
         assertEquals("empty script + msd=1 must still serve mastercardMsdGpo()'s own shape",
-                "770A820200009404080101009000",
+                "770A820258409404080101009000",
                 send("80A8000002830000"));
     }
 

@@ -105,27 +105,33 @@ public final class Profiles {
     // CA entry) and is not part of this change.
     private static final String AIP_VISA = "5800";
 
-    // THE ONE MSD AIP, shared across every network's mag-stripe path.
+    // THE SHARED MSD AIP - VISA AND AMEX ONLY NOW. Mastercard's own live MSD
+    // builder (ShadowApduService.mastercardMsdGpo()) went back to its own
+    // literal (see that method's own doc) after a real tap served this
+    // constant and the kernel stopped dead at GPO - no READ RECORD, no
+    // GENERATE AC, nothing after the GPO response. This constant's own byte
+    // values are UNCHANGED by that; only who still reads it changed.
     //
     // 00 00: byte 1 claims nothing at all - no CV, no TRM, no RFU bit kept
     // "in case a picky kernel wants it" - and byte 2 claims nothing either.
-    // This supersedes AIP_MC_MSD (58 40), ProfileVisa.msdAip()'s own 18 80
-    // and ProfileAmex's AIP (18 80): three brand-specific literals that each
-    // argued for keeping CV/TRM/an RFU bit "just in case," none of it tested
-    // against a real terminal in MSD mode, all three now a single source of
-    // truth instead of three guesses that could drift from one another.
+    // This replaced ProfileVisa.msdAip()'s own 18 80 and ProfileAmex's AIP
+    // (18 80), and briefly AIP_MC_MSD (58 40) too - three brand-specific
+    // literals that each argued for keeping CV/TRM/an RFU bit "just in
+    // case," none of it tested against a real terminal in MSD mode at the
+    // time. Mastercard's own real-tap result is why AIP_MC_MSD came back
+    // instead of staying unified here - Visa and Amex have not had the same
+    // test yet, so this constant stands for them until they do.
     //
     // Byte 2 matters differently per brand and this value is deliberately
-    // the SAME 0x00 for everyone, not a per-brand-derived one: under
-    // Mastercard's own kernel 0x00 IS MSD (0x80 is the EMV-mode bit, so
-    // clearing it is exactly what MSD wants - see AIP_MC's own doc); under
-    // Visa and ExpressPay 0x80 is called the MSD bit instead (the opposite
-    // polarity), so byte 2 = 0x00 there is simply "claim nothing," the same
-    // reasoning as byte 1. Mastercard's own live MSD builder
-    // (ShadowApduService.mastercardMsdGpo()) still reads this constant
-    // directly rather than through CardProfile.msdAip() - see that method's
-    // own doc for why Mastercard's three-way GPO split never reaches the
-    // generic msdAip()-masking branch at all.
+    // the SAME 0x00 for everyone it still serves, not a per-brand-derived
+    // one: under Mastercard's own kernel 0x00 IS MSD (0x80 is the EMV-mode
+    // bit, so clearing it is exactly what MSD wants - see AIP_MC's own doc)
+    // - which is also why byte 2 was never the problem with Mastercard's
+    // real-tap failure above; byte 1 dropping CV/TRM/SDA entirely is the
+    // one under suspicion there, and AIP_MC_MSD's reinstated byte 1 (0x58)
+    // is what actually changed back. Under Visa and ExpressPay 0x80 is
+    // called the MSD bit instead (the opposite polarity), so byte 2 = 0x00
+    // there is simply "claim nothing," the same reasoning as byte 1.
     static final String AIP_MSD = "0000";
 
     // One AFL entry, TLV-wrapped: SFI 1, rec 1 to 1, none for offline auth.
