@@ -866,6 +866,45 @@ public class ShadowApduServicePpseTest {
         assertEquals("0006", bcdAt(t2, dd2 + 6, 4));
     }
 
+    /**
+     * FINDING 2: mastercardMsdCcc() used to recompute ddStartTrack1/2
+     * from the LIVE pan()/holder() at patch time, instead of the values
+     * mastercardMsdGpo() actually used to build the buffer. A PAN change
+     * between GPO and CCC in the same tap (an edit while the reader is
+     * mid-transaction, or any future multi-GPO terminal) made the
+     * recomputed offset disagree with the buffer's real, GPO-time
+     * layout. The GPO here seeds the buffer with the default 16-digit
+     * PAN (4111111111111111, ddStartTrack2 = 24); the pref is then
+     * changed to a 12-digit PAN (ddStartTrack2 would recompute to 20,
+     * four nibbles off) before CCC runs. The ATC patch must still land
+     * at offset 24 - where the buffer actually is - not 20.
+     */
+    @Test
+    public void mastercardMsdCcc_patchLandsAtGpoTimeOffset_evenIfPanPrefChangesBeforeCcc() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        setAtc("0005");
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+        send("80A8000002830000");
+
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_pan", "411111111111").commit();
+
+        send("802A8E8004000000000000");
+
+        String reread = send("00B2010C00");
+        byte[] rec = Hex.hex(reread.substring(0, reread.length() - 4));
+        byte[] t2 = Emv.findTag(rec, 0x9F6B);
+        assertNotNull(t2);
+
+        int dd2 = MsdTrack.ddStartTrack2("4111111111111111");
+        assertEquals("the ATC patch must land at the GPO-time (16-digit) offset, "
+                        + "not where the later-changed 12-digit pan would recompute it",
+                "0006", bcdAt(t2, dd2 + 6, 4));
+    }
+
     private static byte[] tail2(byte[] e) {
         return java.util.Arrays.copyOfRange(e, e.length - 2, e.length);
     }

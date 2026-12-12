@@ -317,6 +317,22 @@ public class ShadowApduService extends HostApduService {
     private byte[] mcMsdTrack1Buf;
     private byte[] mcMsdTrack2Buf;
 
+    /**
+     * FINDING 2: the DD start offsets mastercardMsdGpo() actually used to
+     * build mcMsdTrack1Buf/mcMsdTrack2Buf above, cached at seed time so
+     * mastercardMsdCcc() patches at the position the buffer really has -
+     * not a fresh MsdTrack.ddStartTrack1/2(pan(), ...) recomputed from
+     * whatever pan()/holder() happen to read at CCC time. Live pan()/name
+     * can differ from what GPO saw (a same-tap PAN edit, or any future
+     * multi-GPO terminal), and a recompute from the new values would
+     * misalign the patch against the buffer's real, frozen-at-seed-time
+     * layout - up to an ArrayIndexOutOfBoundsException if the new offset
+     * runs past the old buffer's actual length. -1 means "not seeded
+     * yet"; reset alongside the buffers in resetTransaction().
+     */
+    private int mcMsdDdStartTrack1 = -1;
+    private int mcMsdDdStartTrack2 = -1;
+
     private byte[] capturedIad;
     private String gpoCid = "";
 
@@ -1078,6 +1094,8 @@ public class ShadowApduService extends HostApduService {
         mcFirstGenAcCid = 0;
         mcMsdTrack1Buf = null;
         mcMsdTrack2Buf = null;
+        mcMsdDdStartTrack1 = -1;
+        mcMsdDdStartTrack2 = -1;
         atcUsedByCcc = false;
         sawPpse = false;
         clearApplicationState();
@@ -2220,8 +2238,14 @@ public class ShadowApduService extends HostApduService {
         String yymm = expiry6().substring(0, 4);
         byte[] h = holder();
         String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
-        mcMsdTrack1Buf = MsdTrack.track1(pan(), yymm, service(), name);
-        mcMsdTrack2Buf = MsdTrack.track2(pan(), yymm, service());
+        String p = pan();
+        mcMsdTrack1Buf = MsdTrack.track1(p, yymm, service(), name);
+        mcMsdTrack2Buf = MsdTrack.track2(p, yymm, service());
+        // FINDING 2: cached here, alongside the buffers - see
+        // mcMsdDdStartTrack1's own doc for why mastercardMsdCcc() must
+        // use these instead of recomputing from a live pan()/holder().
+        mcMsdDdStartTrack1 = MsdTrack.ddStartTrack1(p, name);
+        mcMsdDdStartTrack2 = MsdTrack.ddStartTrack2(p);
 
         tap("-- msd: mastercard gpo aip=" + bytesToHex(aip) + " afl=08010100");
 
@@ -2306,8 +2330,11 @@ public class ShadowApduService extends HostApduService {
             String yymm = expiry6().substring(0, 4);
             byte[] h = holder();
             String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
-            mcMsdTrack1Buf = MsdTrack.track1(pan(), yymm, service(), name);
-            mcMsdTrack2Buf = MsdTrack.track2(pan(), yymm, service());
+            String p = pan();
+            mcMsdTrack1Buf = MsdTrack.track1(p, yymm, service(), name);
+            mcMsdTrack2Buf = MsdTrack.track2(p, yymm, service());
+            mcMsdDdStartTrack1 = MsdTrack.ddStartTrack1(p, name);
+            mcMsdDdStartTrack2 = MsdTrack.ddStartTrack2(p);
         }
 
         tap("-- msd: mastercard record track1=" + bytesToHex(mcMsdTrack1Buf)
@@ -2442,17 +2469,18 @@ public class ShadowApduService extends HostApduService {
         String cvc3T2Hex = bytesToHex(cvc3T2);
         String cvc3T1Hex = bytesToHex(cvc3T1);
 
-        if (mcMsdTrack2Buf != null) {
-            int dd2 = MsdTrack.ddStartTrack2(pan());
-            MsdTrack.patchCvc3Track2(mcMsdTrack2Buf, dd2, cvc3T2Hex);
-            MsdTrack.patchAtcTrack2(mcMsdTrack2Buf, dd2, atc);
+        // FINDING 2: dd1/dd2 come from the fields mastercardMsdGpo()
+        // cached when it actually built these buffers, not a fresh
+        // MsdTrack.ddStartTrack1/2 recomputed from whatever pan()/
+        // holder() happen to read right now - see mcMsdDdStartTrack1's
+        // own doc for why a live recompute can misalign the patch.
+        if (mcMsdTrack2Buf != null && mcMsdDdStartTrack2 >= 0) {
+            MsdTrack.patchCvc3Track2(mcMsdTrack2Buf, mcMsdDdStartTrack2, cvc3T2Hex);
+            MsdTrack.patchAtcTrack2(mcMsdTrack2Buf, mcMsdDdStartTrack2, atc);
         }
-        if (mcMsdTrack1Buf != null) {
-            byte[] h = holder();
-            String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
-            int dd1 = MsdTrack.ddStartTrack1(pan(), name);
-            MsdTrack.patchCvc3Track1(mcMsdTrack1Buf, dd1, cvc3T1Hex);
-            MsdTrack.patchAtcTrack1(mcMsdTrack1Buf, dd1, atc);
+        if (mcMsdTrack1Buf != null && mcMsdDdStartTrack1 >= 0) {
+            MsdTrack.patchCvc3Track1(mcMsdTrack1Buf, mcMsdDdStartTrack1, cvc3T1Hex);
+            MsdTrack.patchAtcTrack1(mcMsdTrack1Buf, mcMsdDdStartTrack1, atc);
         }
 
         byte[] body = cat(
