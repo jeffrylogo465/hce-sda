@@ -265,17 +265,70 @@ public class ShadowApduServicePpseTest {
     }
 
     /**
-     * JCB's AID is declared in apduservice.xml's own aid-group (so Android
-     * routes it here at all), but no CardProfile answers for JCB - select()
-     * must say so (6A82), not fabricate an FCI claiming to be a card this
-     * app is not.
+     * JCB's AID is declared in apduservice.xml's own aid-group, and
+     * ProfileVisa.matchesAid() now recognises it too (Brands.networkFromAid()
+     * -> JCB) - the same MSD-parity routing Discover/Diners already got.
+     * select() must answer 9000, not 6A82: this is no longer an AID the
+     * app merely routes but does not emulate.
+     *
+     * RENAMED from unknownAid_jcb_isRejectedNotFabricated, which this
+     * replaces outright rather than sitting alongside - the old assertion
+     * (6A82) is exactly what this commit changes, not a case that still
+     * holds for some other AID.
      */
     @Test
-    public void unknownAid_jcb_isRejectedNotFabricated() {
+    public void jcbAid_isNowAnsweredByVisa_notRejected() {
         disableDefaultProfileScript();
         start();
         send(SELECT_PPSE);
-        assertTrue(send("00A4040007A0000000651010").endsWith("6A82"));
+        assertTrue(send("00A4040007A0000000651010").endsWith("9000"));
+    }
+
+    /**
+     * Discover's OTHER, legacy RID (A000000015, distinct from the modern
+     * A000000152 just above - see Brands.networkFromAid()'s own doc).
+     * apduservice.xml already routes A0000000152001 and its siblings here;
+     * Profiles.forAid() did not recognise the RID until now.
+     */
+    @Test
+    public void legacyDiscoverRidAid_isNowAnsweredByVisa_notRejected() {
+        disableDefaultProfileScript();
+        start();
+        send(SELECT_PPSE);
+        assertTrue(send("00A4040007A0000000152001").endsWith("9000"));
+    }
+
+    /**
+     * The honest-rejection path itself, now that both of this test class's
+     * former "unknown AID" examples (JCB, and Discover in the previous
+     * commit) have moved to Visa's own matchesAid() and no longer exercise
+     * it: Girocard's AID is in MainActivity's AID picker list but belongs
+     * to none of the six networks Profiles.forAid() now recognises
+     * (Mastercard/Visa/Amex/Discover/Diners/JCB/UnionPay), so select() must
+     * still 6A82 it rather than fabricate an FCI.
+     */
+    @Test
+    public void unknownAid_girocard_isStillRejectedNotFabricated() {
+        disableDefaultProfileScript();
+        start();
+        send(SELECT_PPSE);
+        assertTrue(send("00A4040007A0000003591010").endsWith("6A82"));
+    }
+
+    /**
+     * Discover's AID is also declared in apduservice.xml's own aid-group,
+     * but UNLIKE JCB above, ProfileVisa.matchesAid() now recognises it
+     * (Brands.networkFromAid() -> DISCOVER) - no separate CardProfile, this
+     * PAN/AID family runs Visa's own code end to end. select() must answer
+     * 9000, not 6A82 - a real Discover AID this app now actually emulates,
+     * not an honest rejection of one it does not.
+     */
+    @Test
+    public void discoverAid_isNowAnsweredByVisa_notRejected() {
+        disableDefaultProfileScript();
+        start();
+        send(SELECT_PPSE);
+        assertTrue(send("00A4040007A0000001523010").endsWith("9000"));
     }
 
     // ---- F01: the synthetic GPO branch must clear ODA bits too ----
@@ -538,11 +591,16 @@ public class ShadowApduServicePpseTest {
 
     /**
      * mastercardMsdGpo(), rebuilt to the paper's shape: format 2, not the
-     * first attempt's format 1 - 77 0A { 82 02 5840, 94 04 08 01 01 00 }.
+     * first attempt's format 1 - 77 0A { 82 02 0000, 94 04 08 01 01 00 }.
      * No 9F6B, no 9F6C here at all now - the AFL names SFI 1 rec 1
      * (mastercardMsdRecord(), not claimed for offline data authentication)
      * and the terminal reads it via READ RECORD; this was never the
      * single-round-trip exchange the first attempt assumed.
+     *
+     * AIP is now Profiles.AIP_MSD (00 00), not the former AIP_MC_MSD
+     * (58 40) - one shared "claim nothing" MSD constant across every
+     * network instead of a Mastercard-only literal. See that constant's
+     * own doc and mastercardMsdGpo()'s for why.
      */
     @Test
     public void mastercardMsdGpo_isFormat2WithAFLPointingAtSfi1Rec1_byteExact() {
@@ -552,42 +610,146 @@ public class ShadowApduServicePpseTest {
         send(SELECT_PPSE);
         send(SELECT_A0000000041010);
 
-        assertEquals("770A820258409404080101009000",
+        assertEquals("770A820200009404080101009000",
                 send("80A8000002830000"));
     }
 
     /**
+     * FINDING 1: the MSD GPO override used to live entirely inside the
+     * scriptMatch() hit!=null branch, and only fired when the matched
+     * line's own body already looked like Mastercard's 77/82/94 shape
+     * (mastercardShape's own detection) - a custom SCRIPT box line
+     * matching this command's prefix but shaped like anything else
+     * (DEADBEEF here) was served verbatim, with no clause 1/3 coverage
+     * at all. The MSD path is now intercepted ahead of scriptMatch()
+     * entirely for Mastercard's own AID in mode MSD, so a custom line
+     * cannot win this instruction regardless of its own shape - it is
+     * never even consulted.
+     */
+    @Test
+    public void mastercardMsdGpo_isServedEvenWhenACustomScriptLineMatchesItsPrefix() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_script", "80A80000=DEADBEEF9000")
+                .commit();
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+
+        assertEquals("the real MSD GPO must win, not the custom script line",
+                "770A820200009404080101009000",
+                send("80A8000002830000"));
+    }
+
+    /**
+     * Clause 3: the GPO command's own data field must be exactly 83 00
+     * (an empty PDOL response - this record carries no PDOL) or the tap
+     * is refused with 6700 outright - not a 9000 with the wrong bytes in
+     * front of it, which cat(body, SW_OK)'s own generic tail would
+     * otherwise produce for any malformed data field, since that tail
+     * has no way to tell "malformed" from "a normal GPO body."
+     */
+    @Test
+    public void mastercardMsdGpo_rejectsAnyDataFieldOtherThan8300_with6700() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+
+        assertEquals("6700", send("80A800000483001234"));
+    }
+
+    /**
+     * Clause 1: in mode MSD (1), SELECTing Mastercard's own main AID gets
+     * the Table 2.24 FCI - 6F/84/A5 with only 50 ("CARD", the default
+     * label), 87 and 9F2A=02 inside A5. No 9F38 (the generic FCI's own
+     * CDOL1-shaped PDOL, 21 bytes, confirmed non-empty before this
+     * override existed - see mastercardMsdFci()'s own doc for why a
+     * populated 9F38 would have made clause 3's 83-00-only GPO check
+     * unreachable for a real tap). No 9F2A=03 (selectInner()'s own,
+     * unrelated generic-fallback probe value).
+     */
+    @Test
+    public void mastercardMsdFci_isTable224Shape_noPdol_kernelId02_byteExact() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        start();
+        send(SELECT_PPSE);
+
+        assertEquals("6F188407A0000000041010A50D5004434152448701019F2A01029000",
+                send(SELECT_A0000000041010));
+    }
+
+    /**
+     * Scoping: EMV mode (mcMsdMode()==0, the default) and dual mode
+     * (==2) must keep the GENERIC FCI (9F38 present, 9F2A=03) - this
+     * override is for mode MSD (1) only. A real EMV/qVSDC GPO does read
+     * a PDOL, so 9F38 belongs there.
+     */
+    @Test
+    public void mastercardMsdFci_doesNotApply_whenModeIsEmvOrDual() {
+        setProfile("MASTERCARD");
+        start();
+        send(SELECT_PPSE);
+        String emvFci = send(SELECT_A0000000041010);
+        assertTrue("EMV mode must still carry 9F38", emvFci.contains("9F38"));
+        assertFalse("EMV mode must not carry this override's 9F2A02", emvFci.contains("9F2A0102"));
+
+        setMsdDual();
+        start();
+        send(SELECT_PPSE);
+        String dualFci = send(SELECT_A0000000041010);
+        assertTrue("Dual mode must still carry 9F38", dualFci.contains("9F38"));
+    }
+
+    /**
+     * Scoping: an EXACT match only, not a prefix - Maestro's own
+     * co-entry (same RID, a different, shorter AID) must keep falling
+     * through to the generic FCI untouched, even while mode MSD (1) is
+     * active on the main AID.
+     */
+    @Test
+    public void mastercardMsdFci_doesNotApply_toMaestrosCoEntry() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        start();
+        send(SELECT_PPSE);
+
+        String maestroFci = send("00A4040007A0000000043060");
+        assertFalse("Maestro's own co-entry must not get this override",
+                maestroFci.contains("9F2A0102"));
+    }
+
+    /**
      * mastercardMsdRecord(): SFI 1 rec 1, the record the GPO's AFL above
-     * points to. Tag order is the paper's own, not this class's usual
-     * tag-number order - 9F6C, 9F62, 9F63, 56, 9F64, 9F65, 9F66, 9F6B,
-     * 9F67 - pinned exactly as given.
+     * points to. Tag order per clause 5 of the brief this change
+     * implements - 9F6C, 9F62, 9F63, 56, 9F64, 9F65, 9F66, 9F6B, 9F67 -
+     * pinned exactly as given, then 9F69{9F6A} and the self-sufficiency
+     * addendum's 57/5F24 appended, since that order list has no slot for
+     * them (see mastercardMsdRecord()'s own doc on why they are kept).
      *
-     * 9F6C = 0001 here, NOT the FFFF the first attempt at the (reverted)
-     * GPO-level field used - that came from a real card's own key-chain
-     * record read as a plausible stand-in; 0001 is the paper's own value
-     * for this field and supersedes it.
+     * CORRECTED FROM THIS TEST'S OWN EARLIER VALUES: 9F62/9F65 (PCVC3) go
+     * from zeroed to 000000000038/0038, and 9F63/9F66 (PUNATC) from
+     * 00000000F000/1E00 to 00000000FE00/1FC0 - the old values claimed "no
+     * CVC3 embedded," which was true when mastercardMsdCcc() was a flat
+     * placeholder; it now computes a real one and patches it into these
+     * same tracks (see mastercardMsdCcc_withRealKeyMaterial... below), so
+     * the bitmaps have to say where it is. 9F64/9F67 (NATC) stay 04,
+     * unchanged - already correct.
      *
-     * 9F62 and 9F65 are ZEROED (000000000000 / 0000), not the paper's
-     * literal 000000000038 / 0038 - see mastercardMsdRecord()'s own doc
-     * for why: those name how many CVC3 digits are embedded in track 2
-     * and where, and nothing here embeds one or computes a real CVC3
-     * (mastercardMsdCcc() is a flat 9F61 0000). Serving 38 with nothing
-     * to back it is a guaranteed mismatch, every tap; zero means no CVC3
-     * digits embedded, so there is nothing for the host to check at all.
+     * Track 1 (56) is now DD PRE-FILLED (MsdTrack.track1(), 45 zeros then
+     * F) instead of the bare "B4111111111111111^^3112201" with no DD at
+     * all this test used to pin - clause 6 of the brief, and the gap
+     * MsdTrack.java exists to close; see that class's own doc. Track 2
+     * (9F6B) is unchanged in content (same 13-zeros-plus-F shape), now
+     * built by MsdTrack.track2() instead of the deleted
+     * mastercardMsdTrack2() but byte-identical for this PAN.
      *
-     * Track 1 (56) was not given literal bytes the way every other tag
-     * here was - built from this profile's default PAN/holder(null)/
-     * expiry/service: "B4111111111111111^^3112201". Track 2 (9F6B) is
-     * PAN + D + expiry(YYMM) + service + 13 zeros + a single F - not
-     * F-padding to a fixed width, the fixed discretionary shape the paper
-     * gives, and for this 16-digit default PAN it lands on exactly 19
-     * bytes with nothing left over.
-     *
-     * 57 and 5F24 (added by the self-sufficiency addendum): 57 is the
-     * SAME bytes as 9F6B - mastercardMsdTrack2()'s own zeros shape, not
-     * track2()'s box-driven value - so a kernel reading SFI 1 alone
-     * finds a PAN and expiry without needing SFI 2 at all. No 9F4A - SFI
-     * 1 is never the ODA-flagged record, single-mode or dual.
+     * Expected bytes computed with a throwaway script mirroring this
+     * exact TLV/BCD construction, not hand-transcribed - see this
+     * change's own commit message for why.
      */
     @Test
     public void mastercardMsdRecord_sfi1Rec1_byteExact() {
@@ -598,46 +760,28 @@ public class ShadowApduServicePpseTest {
         send(SELECT_A0000000041010);
         send("80A8000002830000");
 
-        assertEquals("70769F6C0200019F62060000000000009F630600000000F000"
-                        + "561A42343131313131313131313131313131315E5E333131323230319F6401049F650200009F66021E009F6B134111111111111111D31122010000000000000F"
+        assertEquals("7081AB9F6C0200019F62060000000000389F630600000000FE00"
+                        + "564842343131313131313131313131313131315E5E3331313232303130303030303030303030303030303030303030303030303030303030303030303030303030303030303030303046"
+                        + "9F6401049F650200389F66021FC0"
+                        + "9F6B134111111111111111D31122010000000000000F"
+                        + "9F6701049F69049F6A0104"
                         + "57134111111111111111D31122010000000000000F"
-                        + "5F24033112019F670104"
+                        + "5F2403311201"
                         + "9000",
                 send("00B2010C00"));
     }
 
     /**
-     * mastercardMsdTrack1()'s discretionary field: the same shared
-     * "discretionary" box track2() reads for tag 57, confirmed against
-     * the paper's own B+PAN+^+name+^+expiry+service+discretionary order.
-     * Only 56 (track 1) changes length here - 9F6B (track 2) has its own
-     * fixed 13-zeros-plus-F discretionary, unrelated to this box.
-     */
-    @Test
-    public void mastercardMsdRecord_track1DiscretionaryBox_isAppended() {
-        setProfile("MASTERCARD");
-        setMsd(true);
-        Prefs.get(RuntimeEnvironment.getApplication()).edit()
-                .putString("card0_discretionary", "789").commit();
-        start();
-        send(SELECT_PPSE);
-        send(SELECT_A0000000041010);
-        send("80A8000002830000");
-
-        assertEquals("70799F6C0200019F62060000000000009F630600000000F000"
-                        + "561D42343131313131313131313131313131315E5E333131323230313738399F6401049F650200009F66021E009F6B134111111111111111D31122010000000000000F"
-                        + "57134111111111111111D31122010000000000000F"
-                        + "5F24033112019F670104"
-                        + "9000",
-                send("00B2010C00"));
-    }
-
-    /**
-     * mastercardMsdCcc() - a placeholder, not ccc()'s real CVC3 (that
-     * method reads a different record shape, see its own doc): 77
-     * { 9F61 02 0000, 9F60 02 0000, 9F36 02 <ATC> }. "atc" boxed to 0005
-     * so the served 9F36 (0006, the next value) is fully predictable
-     * rather than depending on this class's own default.
+     * mastercardMsdCcc() WITH NO KEY CONFIGURED (no "ivcvc3"/"imkcvc3"
+     * boxes set): both CVC3s default to zero, same on-the-wire shape as
+     * before this method computed anything real - 77 { 9F61 02 0000,
+     * 9F60 02 0000, 9F36 02 <ATC> }. Byte-exact value is UNCHANGED from
+     * before mastercardMsdCcc() was wired to real key material, because
+     * the no-key default path produces the same zeros either way - see
+     * mastercardMsdCcc_withRealKeyMaterial_computesAndPatchesTheCvc3s
+     * below for the keyed case. "atc" boxed to 0005 so the served 9F36
+     * (0006, the next value) is fully predictable rather than depending
+     * on this class's own default.
      */
     @Test
     public void mastercardMsdCcc_isZeroedCvc3sPlusTheRealAtc_byteExact() {
@@ -652,6 +796,213 @@ public class ShadowApduServicePpseTest {
 
         assertEquals("770F9F610200009F600200009F360200069000",
                 send("802A8E8004000000000000"));
+    }
+
+    /**
+     * mastercardMsdCcc() WITH REAL KEY MATERIAL (IMKCVC3/IVCVC3/IVCVC3_T1
+     * boxed): computes the expected CVC3s INDEPENDENTLY, by calling the
+     * same EmvCrypto primitives (iccMasterKeys/des3) and Emv.cccBlock()
+     * this method itself calls, rather than hardcoding a value pulled
+     * from nowhere - this proves the wiring (the service reaches the
+     * boxed key material and the UN the CCC command actually carried),
+     * not a re-derivation of 3DES the test would just be trusting anyway.
+     *
+     * ALSO PROVES THE PATCH IS DURABLE ACROSS A RE-READ IN THE SAME TAP:
+     * reads SFI 1 rec 1 again after the CCC (dual mode's own SFI 1 is
+     * exactly this re-read case) and checks the computed CVC3/ATC digits
+     * are the ones now embedded in 56 and 9F6B, at the bit positions
+     * MsdTrack decodes from 9F62/9F63/9F65/9F66 - not the zero template
+     * the first READ RECORD served, which mastercardMsdRecord_sfi1Rec1_
+     * byteExact above already pins.
+     */
+    @Test
+    public void mastercardMsdCcc_withRealKeyMaterial_computesAndPatchesTheCvc3s() throws Exception {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        setAtc("0005");
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_imkcvc3", "0123456789ABCDEF0123456789ABCDEF")
+                .putString("card0_ivcvc3", "1122")
+                .putString("card0_ivcvc3_t1", "3344")
+                .commit();
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+        send("80A8000002830000");
+        send("00B2010C00");
+
+        String un = "A1B2C3D4";
+        String resp = send("802A8E8004" + un);
+
+        byte[] kd = EmvCrypto.iccMasterKeys("0123456789ABCDEF0123456789ABCDEF", "4111111111111111", "01")[0];
+        byte[] kd2 = EmvCrypto.iccMasterKeys("0123456789ABCDEF0123456789ABCDEF", "4111111111111111", "01")[1];
+        byte[] fullKd = Emv.concat(kd, kd2);
+        byte[] atcB = EmvCrypto.atcField(6); // "atc" 0005 -> next 0006
+
+        byte[] cvc3T2 = tail2(EmvCrypto.des3(fullKd, Emv.cccBlock(Hex.hex("1122"), Hex.hex(un), atcB)));
+        byte[] cvc3T1 = tail2(EmvCrypto.des3(fullKd, Emv.cccBlock(Hex.hex("3344"), Hex.hex(un), atcB)));
+        String cvc3T2Hex = Hex.toHex(cvc3T2);
+        String cvc3T1Hex = Hex.toHex(cvc3T1);
+
+        assertEquals("770F9F6102" + cvc3T2Hex + "9F6002" + cvc3T1Hex + "9F3602" + Hex.toHex(atcB) + "9000", resp);
+
+        // Re-read SFI 1 rec 1 - the patch must still be there.
+        String reread = send("00B2010C00");
+        byte[] rec = Hex.hex(reread.substring(0, reread.length() - 4));
+        byte[] t1 = Emv.findTag(rec, 0x56);
+        byte[] t2 = Emv.findTag(rec, 0x9F6B);
+        assertNotNull(t1);
+        assertNotNull(t2);
+
+        int dd1 = MsdTrack.ddStartTrack1("4111111111111111", "");
+        int dd2 = MsdTrack.ddStartTrack2("4111111111111111");
+
+        // patchCvc3Track1/2 write only the RIGHTMOST 3 of the 4 hex digits
+        // (q=3) - see MsdTrack.last(), same truncation mastercardMsdCcc()
+        // itself applies before patching.
+        assertEquals(cvc3T1Hex.substring(1), asciiAt(t1, dd1 + 42, 3));
+        assertEquals("0006", asciiAt(t1, dd1 + 35, 4));
+        assertEquals(cvc3T2Hex.substring(1), bcdAt(t2, dd2 + 10, 3));
+        assertEquals("0006", bcdAt(t2, dd2 + 6, 4));
+    }
+
+    /**
+     * FINDING 2: mastercardMsdCcc() used to recompute ddStartTrack1/2
+     * from the LIVE pan()/holder() at patch time, instead of the values
+     * mastercardMsdGpo() actually used to build the buffer. A PAN change
+     * between GPO and CCC in the same tap (an edit while the reader is
+     * mid-transaction, or any future multi-GPO terminal) made the
+     * recomputed offset disagree with the buffer's real, GPO-time
+     * layout. The GPO here seeds the buffer with the default 16-digit
+     * PAN (4111111111111111, ddStartTrack2 = 24); the pref is then
+     * changed to a 12-digit PAN (ddStartTrack2 would recompute to 20,
+     * four nibbles off) before CCC runs. The ATC patch must still land
+     * at offset 24 - where the buffer actually is - not 20.
+     */
+    @Test
+    public void mastercardMsdCcc_patchLandsAtGpoTimeOffset_evenIfPanPrefChangesBeforeCcc() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        setAtc("0005");
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+        send("80A8000002830000");
+
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_pan", "411111111111").commit();
+
+        send("802A8E8004000000000000");
+
+        String reread = send("00B2010C00");
+        byte[] rec = Hex.hex(reread.substring(0, reread.length() - 4));
+        byte[] t2 = Emv.findTag(rec, 0x9F6B);
+        assertNotNull(t2);
+
+        int dd2 = MsdTrack.ddStartTrack2("4111111111111111");
+        assertEquals("the ATC patch must land at the GPO-time (16-digit) offset, "
+                        + "not where the later-changed 12-digit pan would recompute it",
+                "0006", bcdAt(t2, dd2 + 6, 4));
+    }
+
+    /**
+     * FINDING 3: mastercardMsdCcc() running before mastercardMsdGpo() has
+     * ever seeded mcMsdTrack1Buf/mcMsdTrack2Buf used to silently skip the
+     * patch (the null-check only avoided an NPE) - the CVC3/ATC it
+     * returned in 9F61/9F60/9F36 were real, but nothing was written into
+     * any buffer. A record read afterward then hit
+     * mastercardMsdRecord()'s own defensive reseed, which built a FRESH,
+     * all-zero-DD buffer with no knowledge CCC had already computed real
+     * values - an internally inconsistent response. CCC is sent here with
+     * no GPO at all beforehand, so the buffers are genuinely null; the
+     * record read afterward must agree with what CCC already returned.
+     */
+    @Test
+    public void mastercardMsdCcc_withNoPrecedingGpoOrRecord_seedsThenPatches_recordAgrees() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        setAtc("0005");
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+
+        String resp = send("802A8E8004000000000000");
+        assertEquals("770F9F610200009F600200009F360200069000", resp);
+
+        String reread = send("00B2010C00");
+        byte[] rec = Hex.hex(reread.substring(0, reread.length() - 4));
+        byte[] t2 = Emv.findTag(rec, 0x9F6B);
+        assertNotNull(t2);
+
+        int dd2 = MsdTrack.ddStartTrack2("4111111111111111");
+        assertEquals("the record must reflect the ATC the CCC already returned (0006)",
+                "0006", bcdAt(t2, dd2 + 6, 4));
+    }
+
+    /**
+     * FINDING 4: a 15-digit PAN (EMV-valid; the fixed 16-digit default
+     * everywhere else in this file is only one of several valid lengths)
+     * makes track2's DD-appended string an odd number of characters -
+     * see MsdTrackTest.track2_withOddLengthPan_packsOneByteLongerThanTheEvenBaseline
+     * for the packBcd() padding this triggers. Runs the full GPO/record/
+     * CCC/re-record sequence end to end: no ArrayIndexOutOfBoundsException
+     * anywhere in that path, and every response still parses (ends 9000,
+     * tags present) with this PAN length.
+     */
+    @Test
+    public void mastercardMsdFlow_with15DigitPan_noAIOOBE_everyResponseStillParses() {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        setAtc("0005");
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_pan", "123456789012345")
+                .commit();
+        start();
+        send(SELECT_PPSE);
+
+        String fci = send(SELECT_A0000000041010);
+        assertTrue("fci must parse", fci.endsWith("9000"));
+
+        String gpo = send("80A8000002830000");
+        assertTrue("gpo must parse", gpo.endsWith("9000"));
+
+        String rec1 = send("00B2010C00");
+        assertTrue("record must parse", rec1.endsWith("9000"));
+        byte[] rec1Bytes = Hex.hex(rec1.substring(0, rec1.length() - 4));
+        assertNotNull(Emv.findTag(rec1Bytes, 0x56));
+        assertNotNull(Emv.findTag(rec1Bytes, 0x9F6B));
+
+        String ccc = send("802A8E8004000000000000");
+        assertTrue("ccc must parse", ccc.endsWith("9000"));
+
+        String rec2 = send("00B2010C00");
+        assertTrue("re-read record must parse", rec2.endsWith("9000"));
+        byte[] rec2Bytes = Hex.hex(rec2.substring(0, rec2.length() - 4));
+        byte[] t2 = Emv.findTag(rec2Bytes, 0x9F6B);
+        assertNotNull(t2);
+
+        int dd2 = MsdTrack.ddStartTrack2("123456789012345");
+        assertEquals("the patch must still land correctly for an odd-length pan",
+                "0006", bcdAt(t2, dd2 + 6, 4));
+    }
+
+    private static byte[] tail2(byte[] e) {
+        return java.util.Arrays.copyOfRange(e, e.length - 2, e.length);
+    }
+
+    private static String asciiAt(byte[] t, int off, int n) {
+        return new String(t, off, n, java.nio.charset.StandardCharsets.ISO_8859_1);
+    }
+
+    private static String bcdAt(byte[] t, int nibbleOff, int n) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            int nn = nibbleOff + i;
+            int b = t[nn / 2] & 0xFF;
+            int v = (nn & 1) == 0 ? (b >> 4) & 0xF : b & 0xF;
+            sb.append(Integer.toHexString(v).toUpperCase());
+        }
+        return sb.toString();
     }
 
     /**
@@ -849,11 +1200,12 @@ public class ShadowApduServicePpseTest {
 
     /**
      * Dual mode's SFI 1 rec 1 is mastercardMsdRecord() - the SAME
-     * method, and the SAME bytes, mastercardMsdRecord_sfi1Rec1_byteExact()
-     * already pins for single-mode MSD (mcMsdMode()==1); routed by SFI,
-     * not rebuilt. Also confirms the self-sufficiency addendum directly
-     * on the dual-mode path: 57 and 5F24 present, 9F4A absent - SFI 1 is
-     * never the ODA-flagged record.
+     * method, and (as of clauses 2/5/6 of this change's own brief) the
+     * SAME bytes mastercardMsdRecord_sfi1Rec1_byteExact() already pins
+     * for single-mode MSD (mcMsdMode()==1); routed by SFI, not rebuilt.
+     * Also confirms the self-sufficiency addendum directly on the
+     * dual-mode path: 57 and 5F24 present, 9F4A absent - SFI 1 is never
+     * the ODA-flagged record.
      */
     @Test
     public void mastercardDualSfi1Record_isTheUnchangedMsdRecord_byteExact() {
@@ -865,10 +1217,13 @@ public class ShadowApduServicePpseTest {
         send("80A8000002830000");
 
         String resp = send("00B2010C00");
-        assertEquals("70769F6C0200019F62060000000000009F630600000000F000"
-                        + "561A42343131313131313131313131313131315E5E333131323230319F6401049F650200009F66021E009F6B134111111111111111D31122010000000000000F"
+        assertEquals("7081AB9F6C0200019F62060000000000389F630600000000FE00"
+                        + "564842343131313131313131313131313131315E5E3331313232303130303030303030303030303030303030303030303030303030303030303030303030303030303030303030303046"
+                        + "9F6401049F650200389F66021FC0"
+                        + "9F6B134111111111111111D31122010000000000000F"
+                        + "9F6701049F69049F6A0104"
                         + "57134111111111111111D31122010000000000000F"
-                        + "5F24033112019F670104"
+                        + "5F2403311201"
                         + "9000",
                 resp);
         assertTrue("57 (track2-shaped) must be present", resp.contains("57134111"));

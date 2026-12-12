@@ -70,6 +70,21 @@ public class MainActivityCardLoadTest {
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300));
     }
 
+    /**
+     * FIX: a Discover/Diners/JCB/UnionPay PAN - profileFor() recognises none
+     * of them, so maybeProfile() used to return immediately and leave etAid
+     * untouched through the whole edit. The only fallback was a save-time
+     * block near onSave(), so the PPSE a terminal saw while the user was
+     * still typing never led with the card's own AID. maybeProfile() now
+     * mirrors that same aidFromPan()/brandFromPan() fallback live.
+     */
+    @Test
+    public void unrecognisedNetworkPan_stillLiveFillsAidWhileTyping() {
+        type(etPan, "6011000000000004");
+
+        assertEquals("A0000001523010", etAid.getText().toString().toUpperCase());
+    }
+
     /** The task's own test: pasting a track 2 into the editor fills PAN/expiry/SC/discretionary. */
     @Test
     public void bareTrack2_fillsPanExpiryServiceCodeAndDiscretionary() {
@@ -427,6 +442,34 @@ public class MainActivityCardLoadTest {
     }
 
     /**
+     * FINDING 13: syncFieldsFromTrack2() treated the TRACK 2 box as
+     * always authoritative over SERVICE - any save re-read whatever
+     * service digits the track2 box still carried and overwrote a
+     * separately hand-edited SERVICE box with them, even when the
+     * track2 box itself had not been touched since. The service code
+     * is the user's (see applyProfile()'s own doc, "THE SERVICE CODE IS
+     * THE USER'S") - sync now only pulls service from the track when
+     * the SERVICE box is empty, or when the track2 box has actually
+     * changed since the last sync.
+     */
+    @Test
+    public void serviceEdit_survivesSave_whenTrack2BoxIsUnchanged() {
+        type(etTrack2, "5555555555554444=291220114129745");
+        assertEquals("201", etService.getText().toString());
+
+        type(etService, "101");
+
+        activity.findViewById(R.id.btnSave).performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals("the hand-edited service code must survive a save when track2 is unchanged",
+                "101", etService.getText().toString());
+        assertEquals("the pref ShadowApduService.service() actually reads must agree",
+                "101", Prefs.get(RuntimeEnvironment.getApplication())
+                        .getString("card0_service", "<none>"));
+    }
+
+    /**
      * FIX: armMsdCard() used to seed etAtc straight from the DD's own
      * embedded ATC, unconditionally - a re-arm (paste/pick/seed) running
      * after a real tap had already advanced the service's committed
@@ -529,6 +572,33 @@ public class MainActivityCardLoadTest {
     }
 
     /**
+     * The bug onResume()'s own atccommitted guard does NOT cover: a tap
+     * does not pause this activity, so that guard never runs between two
+     * taps in the same session - only a background/foreground cycle
+     * triggers it. Editing ANY other box (etLabel here, nothing to do
+     * with the ATC) still schedules a collect() 250ms later, and collect()
+     * used to write the box's stale, pre-tap ATC straight back over
+     * "card0_atc" - the exact pref ShadowApduService.nextAtc() reads for
+     * the NEXT tap - undoing the service's own live advance with no
+     * resume in between at all. Fixed by giving collect() the same
+     * atccommitted-vs-box guard onResume() already has.
+     */
+    @Test
+    public void collect_defersToAtccommitted_whenAnUnrelatedEditSchedulesOne() {
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_atccommitted", "0005").commit();
+
+        EditText etLabel = activity.findViewById(R.id.etLabel);
+        type(etLabel, "TESTLABEL");
+
+        assertEquals("the box must catch up to what the service already committed",
+                "0005", etAtc.getText().toString());
+        assertEquals("the pref nextAtc() reads for the next tap must not regress",
+                "0005", Prefs.get(RuntimeEnvironment.getApplication())
+                        .getString("card0_atc", "<none>"));
+    }
+
+    /**
      * The direct save path, not just applyDump()'s own dual-mode-default
      * block: type MSD 2 into the box by hand, Save, and confirm BOTH the
      * persisted pref and the SERVICE's own resolved mode are dual - not
@@ -566,8 +636,9 @@ public class MainActivityCardLoadTest {
             svc.processCommandApdu(Hex.hex("00A404000E325041592E5359532E4444463031"), null);
             svc.processCommandApdu(Hex.hex("00A4040007A0000000041010"), null);
             String gpo = Hex.toHex(svc.processCommandApdu(Hex.hex("80A8000002830000"), null));
-            assertTrue("resolved mode must be single-mode MSD - AIP 5840, one-entry AFL: " + gpo,
-                    gpo.startsWith("770A82025840940408010100"));
+            assertTrue("resolved mode must be single-mode MSD - AIP 0000 (Profiles.AIP_MSD), "
+                            + "one-entry AFL: " + gpo,
+                    gpo.startsWith("770A82020000940408010100"));
         }
 
         type(etMsd, "0");

@@ -19,10 +19,31 @@ import java.util.Locale;
  * a zero ARQC the CTQ's b6 goes online and the issuer declines. A Visa TC here
  * can never approve until a real MK-AC exists.
  *
- * msdAip() returns 1880 so the dump path can run this card as MSD instead: byte 1
- * 0x18 is CV + TRM with qVSDC dropped, byte 2 0x80 is the MSD bit. The default
- * mask would clear that bit, which is why it has to be supplied rather than
- * derived - under Visa the bit IS MSD, the opposite of Mastercard.
+ * msdAip() returns Profiles.AIP_MSD (00 00) so the dump path can run this card
+ * as MSD instead: claims nothing at all, qVSDC dropped along with CV/TRM. It
+ * has to be SUPPLIED rather than derived from the default mask - under Visa
+ * the MSD-selecting bit position (0x80 in byte 2) is the opposite polarity
+ * from Mastercard's (where 0x80 means EMV mode and MSD is the bit's absence),
+ * so the generic mask in ShadowApduService cannot do this profile's job.
+ *
+ * UNTESTED AGAINST A REAL TERMINAL as of the move to 00 00: the previous
+ * value (18 80 - CV+TRM, byte 2 the believed MSD bit) was itself never
+ * confirmed against a real Visa MSD tap either (see ProfileAmex's own doc on
+ * why MSD-vs-EMV is driven more by GPO response format than by one canonical
+ * bit across kernels) - 00 00 is "claim nothing," the same reasoning
+ * AIP_MC's own fix already proved out for the EMV path, now applied here too.
+ *
+ * MATCHES() AND MATCHESAID() ALSO COVER DISCOVER/DINERS AND JCB/UNIONPAY -
+ * there is no separate CardProfile for any of the four; Profiles.ALL has
+ * only three. A PAN or AID in one of those networks runs this profile's
+ * own gpo()/msdRecord()/msdScript() end to end (the Visa-family MSD
+ * shape, per the same MSD-parity work), not a parallel per-network
+ * implementation - the alternative (a new CardProfile per network) would
+ * have been several new classes for no behavioural difference. Delegated
+ * to Brands.networkFromPan()/networkFromAid() rather than re-deriving
+ * BIN/RID ranges here, so this cannot drift from (or miss a fix already
+ * made to, e.g. the 622-before-62 Discover co-brand range) the one table
+ * that already tracks them.
  */
 public final class ProfileVisa implements CardProfile {
 
@@ -34,14 +55,20 @@ public final class ProfileVisa implements CardProfile {
     @Override public String defaultAid() { return "A0000000031010"; }
 
     @Override public boolean matches(String pan) {
-        return pan != null && pan.startsWith("4");
+        if (pan != null && pan.startsWith("4")) return true;
+        Brands.Network n = Brands.networkFromPan(pan);
+        return n == Brands.Network.DISCOVER || n == Brands.Network.DINERS
+                || n == Brands.Network.JCB || n == Brands.Network.UNIONPAY;
     }
 
     @Override public boolean matchesAid(String aid) {
-        return aid != null && aid.startsWith("A000000003");
+        if (aid != null && aid.startsWith("A000000003")) return true;
+        Brands.Network n = Brands.networkFromAid(aid);
+        return n == Brands.Network.DISCOVER || n == Brands.Network.DINERS
+                || n == Brands.Network.JCB || n == Brands.Network.UNIONPAY;
     }
 
-    @Override public String msdAip() { return "1880"; }
+    @Override public String msdAip() { return Profiles.AIP_MSD; }
 
     /**
      * Bare 57 in a 70, CSC 3 digits (dCVV) at a fixed offset.

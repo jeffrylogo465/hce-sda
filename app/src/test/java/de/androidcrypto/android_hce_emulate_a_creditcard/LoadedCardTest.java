@@ -193,6 +193,23 @@ public class LoadedCardTest {
     }
 
     /**
+     * Discover's OTHER, legacy 5-byte RID (A000000015, distinct from the
+     * modern A000000152 - see Brands.networkFromAid()'s own doc) used to
+     * read as Brands.Network.UNKNOWN here, so this pair never raised a
+     * mismatch at all - not wrongly cleared, just silently skipped by the
+     * "aidNet != UNKNOWN" guard. Now resolves to DISCOVER, so a Visa PAN
+     * behind it is caught the same way any other AID/PAN disagreement is.
+     */
+    @Test
+    public void legacyDiscoverRidDisagreesWithPanScheme_isWarnedNotRefused() {
+        LoadedCard c = LoadedCard.parse(
+                "5A=4111111111111111\n5F24=291231\n84=A0000000152001\n");
+        boolean warned = false;
+        for (String w : c.warnings()) if (w.startsWith("AID/PAN mismatch")) warned = true;
+        assertTrue(c.warnings().toString(), warned);
+    }
+
+    /**
      * The task's own test: a bare track 2 loads and yields the right
      * 5A/5F24/57/5F34. PAN 1234560012345608, expiry 2912 (YYMM), service
      * code 201, no discretionary data.

@@ -301,6 +301,38 @@ public class ShadowApduService extends HostApduService {
     private int mcGenAcCount;
     private byte mcFirstGenAcCid;
 
+    /**
+     * Mastercard MSD's own per-transaction track copies, seeded once by
+     * mastercardMsdGpo() and read (not rebuilt) by mastercardMsdRecord().
+     *
+     * mastercardMsdRecord() used to rebuild both tracks from the profile's
+     * own fields on every call - fine for a record that is only ever read
+     * once, but mastercardMsdCcc() patches the CVC3/ATC digits INTO a
+     * track copy (see MsdTrack.patchCvc3Track1/2, patchAtcTrack1/2), and a
+     * rebuild-on-every-call record would have thrown that patch away on
+     * any re-read in the same tap (dual mode's own SFI 1 is exactly that
+     * re-read case). Reset in resetTransaction(), same as every other
+     * per-tap field here.
+     */
+    private byte[] mcMsdTrack1Buf;
+    private byte[] mcMsdTrack2Buf;
+
+    /**
+     * FINDING 2: the DD start offsets mastercardMsdGpo() actually used to
+     * build mcMsdTrack1Buf/mcMsdTrack2Buf above, cached at seed time so
+     * mastercardMsdCcc() patches at the position the buffer really has -
+     * not a fresh MsdTrack.ddStartTrack1/2(pan(), ...) recomputed from
+     * whatever pan()/holder() happen to read at CCC time. Live pan()/name
+     * can differ from what GPO saw (a same-tap PAN edit, or any future
+     * multi-GPO terminal), and a recompute from the new values would
+     * misalign the patch against the buffer's real, frozen-at-seed-time
+     * layout - up to an ArrayIndexOutOfBoundsException if the new offset
+     * runs past the old buffer's actual length. -1 means "not seeded
+     * yet"; reset alongside the buffers in resetTransaction().
+     */
+    private int mcMsdDdStartTrack1 = -1;
+    private int mcMsdDdStartTrack2 = -1;
+
     private byte[] capturedIad;
     private String gpoCid = "";
 
@@ -1060,6 +1092,10 @@ public class ShadowApduService extends HostApduService {
         scriptHits = 0;
         mcGenAcCount = 0;
         mcFirstGenAcCid = 0;
+        mcMsdTrack1Buf = null;
+        mcMsdTrack2Buf = null;
+        mcMsdDdStartTrack1 = -1;
+        mcMsdDdStartTrack2 = -1;
         atcUsedByCcc = false;
         sawPpse = false;
         clearApplicationState();
@@ -2112,28 +2148,16 @@ public class ShadowApduService extends HostApduService {
     }
 
     /**
-     * Mastercard AIP for the dedicated MSD GPO below: 58 40, NOT AIP_MC
-     * (1880 - no CAM claim at all, see its own doc). Byte 1 here is
-     * CV+TRM+SDA (0x58) regardless of what AIP_MC's byte 1 currently
-     * claims - this constant is this app's own deliberate, decoupled claim,
-     * not derived from AIP_MC - but byte 2 is 0x40 (mag-stripe mode), not
-     * 0x80 (EMV mode): this GPO IS the MSD exchange, not an EMV one that
-     * happens to also support MSD. A SEPARATE constant on purpose, not
-     * AIP_MC's byte 1 plus a different byte 2 computed here - the ODA cell
-     * and this MSD cell stay decoupled, so a future change to one cannot
-     * silently reach into the other.
-     */
-    private static final String AIP_MC_MSD = "5840";
-
-    /**
      * Dual mode's AIP byte 2, driven by the "dualbias" box - NOT a fixed
      * constant: a real terminal that refuses 0xC0 (both capability bits
      * at once) needs a way out that does not require a rebuild. "msd" ->
-     * 0x40 alone (AIP_MC_MSD's own bit); "emv" -> 0x80 alone (AIP_MC's
+     * 0x40 alone (the mag-stripe-mode bit); "emv" -> 0x80 alone (AIP_MC's
      * own bit); anything else (empty, the untouched default) -> 0xC0,
      * both bits claimed together - 0x80 | 0x40. Byte 1 is always 0x58,
-     * unchanged, the same CV+TRM+SDA shape AIP_MC_MSD claims - independent
-     * of AIP_MC, which no longer claims SDA (see its own doc).
+     * CV+TRM+SDA - dual mode's own claim, decoupled from both AIP_MC
+     * (which no longer claims SDA, see its own doc) and from
+     * Profiles.AIP_MSD (the single-mode MSD GPO below reads that instead;
+     * dual mode keeps its own literal, unaffected by either one changing).
      */
     private byte dualAipByte2() {
         String v = p("dualbias", "").trim();
@@ -2143,8 +2167,45 @@ public class ShadowApduService extends HostApduService {
     }
 
     /**
+     * Clause 1: the FCI for Mastercard's own main AID, in mode MSD (1)
+     * only - Table 2.24 shape ONLY: 6F -> 84, A5 mandatory, with 50, 87
+     * and 9F2A=02 inside A5. No 9F38 (confirmed populated - 21 bytes,
+     * 9F02/9F03/9F1A/95/5F2A/9A/9C/9F37 - in the generic FCI every other
+     * mode serves; a real terminal reading it would send a populated 83
+     * in the GPO, which clause 3's own check refuses outright. Dropping
+     * 9F38 here is what makes clause 3 reachable at all for a real tap,
+     * not an independent cleanup). No 9F2A=03 (selectInner()'s own
+     * generic fallback FCI uses 0x03, Visa's kernel id, as an
+     * EXPERIMENTAL probe for a DIFFERENT, non-Mastercard path - unrelated
+     * to this one, not a value to copy here). 9F2A's value is
+     * kernelFor()'s own 02 for Mastercard's RID.
+     *
+     * NOT WIRED TO THE PPSE'S OWN 9F2A, WHICH DOES NOT EXIST YET: this
+     * profile's PPSE (ProfileMastercard's own captured constant) carries
+     * no 9F2A for its main entry at all - a byte-exact replay of a real
+     * card's own directory, pinned by several existing tests, and
+     * clause 1's own "must equal the PPSE's 02" reads as asking the PPSE
+     * to already have one. Adding it there is a structural edit to bytes
+     * several other tests pin, and it is shared by EVERY mode (not
+     * MSD-only, unlike this method) - CLAUDE.md's "PPSE structure beyond
+     * the kernel id must not change" reads as PERMITTING exactly that
+     * addition, but it is a separate, broader decision than the one just
+     * approved (a new FCI override), so it stays an open item in this
+     * change's own report instead of being done here.
+     */
+    private byte[] mastercardMsdFci(String aid, String label) {
+        String l = (label == null || label.isEmpty()) ? "CARD" : label;
+        if (l.length() > 16) l = l.substring(0, 16);
+        byte[] prop = cat(
+                tlv(0x50, l.getBytes(StandardCharsets.US_ASCII)),
+                tlv(0x87, new byte[]{0x01}),
+                tlv(0x9F2A, new byte[]{(byte) Profiles.kernelFor(aid)}));
+        return tlv(0x6F, cat(tlv(0x84, hex(aid)), tlv(0xA5, prop)));
+    }
+
+    /**
      * The Mastercard MSD GPO: format 2, to the paper's own shape -
-     * 77 0A { 82 02 5840, 94 04 08 01 01 00 }. REBUILT from the first
+     * 77 0A { 82 02 0000, 94 04 08 01 01 00 }. REBUILT from the first
      * attempt (format 1, AIP + 9F6B + 9F6C inline, no AFL at all): that
      * shape was this app's own guess at a single-round-trip MSD exchange,
      * not what the spec actually calls for. The real shape is format 2
@@ -2152,9 +2213,48 @@ public class ShadowApduService extends HostApduService {
      * data authentication - 9F6B/9F6C live in that record now, not here)
      * - READ RECORD is NOT skipped after all; mastercardMsdRecord() is
      * what the AFL sends the terminal to.
+     *
+     * AIP moved from the former AIP_MC_MSD (58 40 - CV+TRM+SDA, byte 2
+     * the mag-stripe bit) to Profiles.AIP_MSD (00 00 - claims nothing at
+     * all), the same constant every other network's MSD path now reads.
+     * Byte 2 clear is still what selects MSD under Mastercard's own
+     * kernel (0x80 is the EMV-mode bit - see AIP_MC's own doc), so 0000
+     * keeps that selection; byte 1 dropping CV/TRM/SDA too is the one
+     * real behaviour change - untested against a real terminal as of
+     * this commit, same caveat as every other network's AIP_MSD move.
+     * This method still reads the constant directly, not through
+     * CardProfile.msdAip(): Mastercard's three-way GPO split (see the
+     * mastercardShape branch in processCommandApdu) never reaches the
+     * generic msdAip()-masking branch, in any of its three modes.
      */
+    /**
+     * Seeds mcMsdTrack1Buf/mcMsdTrack2Buf and the cached DD start offsets
+     * (FINDING 2) from this card's own fields - the one place that does,
+     * shared by mastercardMsdGpo() (the normal case), mastercardMsdRecord()'s
+     * own defensive reseed, and mastercardMsdCcc()'s (FINDING 3) - a
+     * second, drifted copy of this logic is exactly how finding 2's bug
+     * happened in the first place.
+     */
+    private void seedMsdTrackBuffers() {
+        String yymm = expiry6().substring(0, 4);
+        byte[] h = holder();
+        String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
+        String p = pan();
+        mcMsdTrack1Buf = MsdTrack.track1(p, yymm, service(), name);
+        mcMsdTrack2Buf = MsdTrack.track2(p, yymm, service());
+        mcMsdDdStartTrack1 = MsdTrack.ddStartTrack1(p, name);
+        mcMsdDdStartTrack2 = MsdTrack.ddStartTrack2(p);
+    }
+
     private byte[] mastercardMsdGpo() {
-        byte[] aip = hex(AIP_MC_MSD);
+        byte[] aip = hex(Profiles.AIP_MSD);
+
+        // Seeds the per-transaction track buffers MsdTrack.java builds -
+        // DD pre-filled with zeros then one F pad digit/nibble - so
+        // mastercardMsdRecord() and mastercardMsdCcc() share the SAME
+        // bytes for the rest of this tap, instead of each rebuilding its
+        // own copy from the profile. See mcMsdTrack1Buf's own doc.
+        seedMsdTrackBuffers();
 
         tap("-- msd: mastercard gpo aip=" + bytesToHex(aip) + " afl=08010100");
 
@@ -2190,73 +2290,9 @@ public class ShadowApduService extends HostApduService {
     }
 
     /**
-     * Track 2 Equivalent Data (9F6B) for mastercardMsdRecord(): PAN + D +
-     * expiry(YYMM) + service + discretionary, the same field order
-     * track2() already uses for tag 57 - but NOT that method, and no box
-     * read at all: the discretionary digits here are fixed, not typed.
-     *
-     * DISCRETIONARY IS 13 ZEROS THEN A SINGLE F, not F-padding to a fixed
-     * field width the way the first (reverted) attempt at this GPO padded
-     * a typed box. For a 16-digit PAN that totals PAN(16) + D(1) + YYMM(4)
-     * + service(3) + 0000000000000(13) + F(1) = 38 digits, 19 bytes,
-     * matching 9F6B's own length (13 hex) with nothing left over to pad.
-     *
-     * DELIBERATELY NOT READING THE "discretionary" BOX: 9F6B here is a
-     * template, overwritten by the terminal per the bitmap tags (9F62/
-     * 9F65 and friends) at whatever digit positions those bitmaps name -
-     * with 9F62/9F65 both zeroed (no CVC3 embedded, see mastercardMsdRecord()'s
-     * own doc), nothing gets written back into it at all, so whatever
-     * sits here is never read as live data either way. Zeros are
-     * correct for a template nothing writes into. The "discretionary"
-     * box's only two live effects on this path are mastercardMsdTrack1()'s
-     * own tail (read directly) and MainActivity.armMsdCard()'s ATC seed
-     * (the UI parses it as CSC+embedded-ATC for its own, separate
-     * legacy-script arming path) - neither reaches this method.
-     *
-     * The generic skeleton-Track-2 packer (PAN D YYMM SVC DD, EmvCrypto's
-     * own msdTrack2()) was deleted as dead code - never called. This
-     * method is the one live shape; EmvCrypto no longer carries a copy.
-     */
-    private byte[] mastercardMsdTrack2() {
-        String t = pan() + "D" + expiry6().substring(0, 4)
-                + service() + "0000000000000" + "F";
-        if (t.length() % 2 != 0) t += "F";
-        return hex(t);
-    }
-
-    /**
-     * Track 1 Data (56) for mastercardMsdRecord(): B + PAN + ^ + name + ^
-     * + expiry(YYMM) + service + discretionary - confirmed against the
-     * paper's own field order. Minus the physical-stripe start/end
-     * sentinels (% and ?) and LRC - EMV's own tag 56 carries the logical
-     * content, not the magnetic framing.
-     *
-     * Built from this profile's own PAN/holder/expiry/service fields (the
-     * same ones track2()/syntheticRecord() already read) and the shared
-     * "discretionary" box track2()'s own synthesis branch reads for tag 57
-     * - digits only, same cleaning rule. holder() null (no name typed)
-     * serves an empty name field between the two carets, not an invented
-     * one; an empty "discretionary" box serves no trailing digits at all,
-     * same reasoning.
-     */
-    private byte[] mastercardMsdTrack1() {
-        byte[] h = holder();
-        String name = h == null ? "" : new String(h, java.nio.charset.StandardCharsets.ISO_8859_1);
-        // Discretionary is the same "discretionary" box track2()'s own
-        // synthesis branch reads for tag 57 - digits only, same cleaning
-        // rule, one box shared by both tracks rather than a second,
-        // Track-1-specific field. Empty by default, so the default/pinned
-        // shape is unchanged from before this field existed.
-        String disc = p("discretionary", "").replaceAll("[^0-9]", "");
-        String t = "B" + pan() + "^" + name + "^" + expiry6().substring(0, 4) + service() + disc;
-        return t.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
-    }
-
-    /**
      * The three-digit service code, as track2() already reads it, factored
-     * out so mastercardMsdTrack1()/mastercardMsdTrack2() share the exact
-     * same value track2() itself would use for tag 57 - one box, one
-     * reading of it.
+     * out so this profile's own fields and track2() itself share the same
+     * value for tag 57 - one box, one reading of it.
      */
     private String service() {
         String svc = p("service", "201").replaceAll("[^0-9]", "");
@@ -2266,59 +2302,67 @@ public class ShadowApduService extends HostApduService {
 
     /**
      * The MSD record mastercardMsdGpo()'s AFL sends the terminal to - SFI
-     * 1, record 1, format exactly as the paper gives it: 9F6C, 9F62, 9F63,
-     * 56 (track 1), 9F64, 9F65, 9F66, 9F6B (track 2), 9F67, in that order -
-     * byte-exact, not reordered to this class's usual tag-number sequence.
+     * 1, record 1, format per PayPass M/Chip Reader Card Application
+     * Interface Spec v2.0 Table 4.1 / clause 5 of this change's own
+     * brief: 9F6C, 9F62, 9F63, 56 (track 1), 9F64, 9F65, 9F66, 9F6B
+     * (track 2), 9F67, in that order - byte-exact, not reordered to this
+     * class's usual tag-number sequence. 9F69/9F6A (the UDOL, naming the
+     * CCC data field as exactly 4 bytes), then 57 and 5F24 (the
+     * self-sufficiency addendum below) are appended after, since the
+     * brief's own order list has no slot for them.
      *
-     * 9F6C here is 0001, NOT the FFFF the first (reverted) attempt at this
-     * GPO used - that value came from a real card's key-chain record
-     * (inter_claudiones.credito.json) read as a plausible stand-in; 0001
-     * is what the paper itself specifies for this field, and supersedes
-     * it. 9F63/9F64/9F66/9F67 are literal constants from the same
-     * source - this app has no per-card basis to vary them yet.
+     * 9F6C is 0001, the paper's own value. 9F62/9F63 (PCVC3/PUNATC,
+     * track 1) are 000000000038/00000000FE00 and 9F65/9F66 (same,
+     * track 2) are 0038/1FC0 - corrected from this method's earlier,
+     * wrong values (9F62/9F65 zeroed, meaning "no CVC3 embedded"): with
+     * mastercardMsdCcc() now computing a real CVC3 and patching it into
+     * the track copies below (see MsdTrack's own doc for the exact bit
+     * positions these bitmaps decode to), zeroing them back out would
+     * leave the embedded CVC3 unreachable - a kernel would have no bitmap
+     * telling it where to find digits that are, in fact, there. 9F64 and
+     * 9F67 (NATC, the ATC digit count for each track) stay 04 - unchanged,
+     * already correct.
      *
-     * 9F62 and 9F65 are ZEROED, not the paper's literal 000000000038 /
-     * 0038: those name how many CVC3 digits are embedded in track 2 and
-     * where - 38 (decimal 56, a bit offset) says some are. This record's
-     * own 9F6B carries none (track2()'s discretionary is the fixed
-     * 13-zeros-plus-F shape, not a slot for a real digit), and
-     * mastercardMsdCcc() returns a flat 9F61 0000 - no computed CVC3 at
-     * all. Serving 38 here while nothing backs it means the host finds
-     * SOME digits sitting in track2 at that offset (whatever padding or
-     * expiry/service happens to land there) and reads them as a CVC3
-     * that was never meant to be one - a GUARANTEED mismatch against
-     * 9F61's 0000, every tap. Zero here, instead: no CVC3 digits
-     * embedded, so the host has nothing to check at all - the CVC3 is
-     * absent, not wrong.
+     * READS THE PER-TRANSACTION BUFFERS, DOES NOT REBUILD: mcMsdTrack1Buf/
+     * mcMsdTrack2Buf are seeded once by mastercardMsdGpo() (DD pre-filled
+     * with zeros, via MsdTrack.track1()/track2()) and then only ever
+     * patched by mastercardMsdCcc(), never rebuilt here - a rebuild on
+     * every call would discard that patch on any re-read in the same tap
+     * (dual mode's own SFI 1 is exactly that case). The defensive seed
+     * below only runs if this is somehow called before a GPO in the same
+     * tap (should not happen on the real dispatch path, but a null buffer
+     * read as a record would be worse than a redundant seed).
      */
     private byte[] mastercardMsdRecord() {
-        byte[] track1 = mastercardMsdTrack1();
-        byte[] track2 = mastercardMsdTrack2();
+        if (mcMsdTrack1Buf == null || mcMsdTrack2Buf == null) {
+            tap("!! msd: record read before gpo seeded the track buffers - seeding now");
+            seedMsdTrackBuffers();
+        }
 
-        tap("-- msd: mastercard record track1=" + bytesToHex(track1)
-                + " track2=" + bytesToHex(track2));
+        tap("-- msd: mastercard record track1=" + bytesToHex(mcMsdTrack1Buf)
+                + " track2=" + bytesToHex(mcMsdTrack2Buf));
 
         return tlv(0x70, cat(
                 tlv(0x9F6C, hex("0001")),
-                tlv(0x9F62, hex("000000000000")),
-                tlv(0x9F63, hex("00000000F000")),
-                tlv(0x56, track1),
+                tlv(0x9F62, hex("000000000038")),
+                tlv(0x9F63, hex("00000000FE00")),
+                tlv(0x56, mcMsdTrack1Buf),
                 tlv(0x9F64, hex("04")),
-                tlv(0x9F65, hex("0000")),
-                tlv(0x9F66, hex("1E00")),
-                tlv(0x9F6B, track2),
+                tlv(0x9F65, hex("0038")),
+                tlv(0x9F66, hex("1FC0")),
+                tlv(0x9F6B, mcMsdTrack2Buf),
+                tlv(0x9F67, hex("04")),
+                tlv(0x9F69, tlv(0x9F6A, hex("04"))),
                 // Self-sufficiency addendum: a kernel reading SFI 1 alone
                 // (dual mode's MSD half, or single-mode MSD) must still
-                // find a PAN and expiry - 57 here is mastercardMsdTrack2()'s
-                // own zeros shape (the SAME bytes as 9F6B above), NOT
-                // track2()'s box-driven value, which belongs to
-                // mastercardDualEmvRecord()'s own 57 at SFI 2. No 9F4A
-                // here - that tag belongs to SFI 2 only, the ODA-flagged
-                // record; SFI 1 is never claimed for offline data
-                // authentication, in any mode.
-                tlv(0x57, track2),
-                tlv(0x5F24, hex(expiry6())),
-                tlv(0x9F67, hex("04"))));
+                // find a PAN and expiry - 57 here is the SAME bytes as
+                // 9F6B above (mcMsdTrack2Buf), NOT track2()'s box-driven
+                // value, which belongs to mastercardDualEmvRecord()'s own
+                // 57 at SFI 2. No 9F4A here - that tag belongs to SFI 2
+                // only, the ODA-flagged record; SFI 1 is never claimed for
+                // offline data authentication, in any mode.
+                tlv(0x57, mcMsdTrack2Buf),
+                tlv(0x5F24, hex(expiry6()))));
     }
 
     /**
@@ -2353,20 +2397,113 @@ public class ShadowApduService extends HostApduService {
      * COMPUTE CRYPTOGRAPHIC CHECKSUM for the Mastercard MSD record above -
      * NOT ccc(), which reads msdRecord()'s own box-driven skeleton
      * (9F69/9F6A bitmaps, a UDOL) that mastercardMsdRecord() does not use
-     * and was never meant to. A placeholder for now: 77 { 9F61 02 0000,
-     * 9F60 02 0000, 9F36 02 <ATC> } - zero CVC3s for both tracks, the real
-     * ATC. No key material, no UN extraction, no 3DES - ccc() already has
-     * all of that built and tested for the box-driven MSD record; wiring
-     * it to this one is later work, not this cell's.
+     * and was never meant to.
+     *
+     * Now wired to the real key material: KDCVC3/IVCVC3/IVCVC3_T1, the
+     * same boxes and the same block shape (IVCVC3 || UN || ATC, 3DES,
+     * low two bytes out) ccc() already uses - this was the "later work"
+     * that method's own doc deferred. The UN comes from the CCC command's
+     * own data field: this record's UDOL (9F69{9F6A=04}) names exactly
+     * four bytes, so with no further DOL entries to split on, the whole
+     * field IS the UN - clause 9's "accept >=4 bytes and use the last
+     * four" tolerates a longer field from a terminal that pads one, not a
+     * terminal that interprets the UDOL differently.
+     *
+     * PATCHES THE TRACK BUFFERS, DOES NOT JUST RETURN THE CVC3: a kernel
+     * that re-reads SFI 1 rec 1 after this (dual mode's own case) has to
+     * see the same digits reflected in 56/9F6B/57, or the patch would be
+     * invisible to anything but this one response. See MsdTrack's own
+     * doc for the exact bit positions.
+     *
+     * With no key configured (IVCVC3 or IMKCVC3 missing/malformed), both
+     * CVC3s default to zero and the tracks are patched with zeros - same
+     * on-the-wire shape as before this method computed anything real, so
+     * the existing no-key test keeps its original byte-exact assertion.
+     *
+     * 9F60 (track 1's own CVC3) is unconditional, not gated on IVCVC3_T1
+     * being set the way ccc()'s own cvc3T1 is: clause 9 is explicit that
+     * 9F60 is mandatory here, because this record always serves track 1 -
+     * ccc()'s own record is box-driven and may or may not carry one.
+     *
+     * FINDING 3: seeds the buffers here, same as mastercardMsdRecord()'s
+     * own defensive reseed, if this runs before any GPO has - the old
+     * null-check below avoided an NPE but silently skipped the patch,
+     * leaving the CVC3/ATC real in THIS response while a record read
+     * afterward served a fresh, unpatched, all-zero-DD buffer that
+     * disagreed with the cryptogram already sent.
      */
-    private byte[] mastercardMsdCcc() {
+    private byte[] mastercardMsdCcc(byte[] apdu) {
+        if (mcMsdTrack1Buf == null || mcMsdTrack2Buf == null) {
+            tap("!! msd: ccc run before gpo seeded the track buffers - seeding now");
+            seedMsdTrackBuffers();
+        }
+
+        int lc = Emv.lcOf(apdu);
+        if (lc < 4) {
+            tap("!! msd: ccc data field is " + lc + "B, need >=4");
+            return SW_MALFORMED;
+        }
+        int off = Emv.dataOff(apdu);
+        if (apdu.length < off + lc) {
+            tap("!! msd: ccc data field runs past the APDU");
+            return SW_MALFORMED;
+        }
+        byte[] d = Arrays.copyOfRange(apdu, off, off + lc);
+        byte[] un = Arrays.copyOfRange(d, d.length - 4, d.length);
+
         String atc = txnAtc();
+        byte[] atcB = EmvCrypto.atcField(Integer.parseInt(atc, 16));
+
+        byte[] iv = hex(p("ivcvc3", "").replaceAll("[^0-9A-Fa-f]", ""));
+        byte[] kd = kdCvc3();
+
+        byte[] cvc3T2 = new byte[2];
+        byte[] cvc3T1 = new byte[2];
+        if (iv.length == 2 && kd != null) {
+            try {
+                byte[] block = Emv.cccBlock(iv, un, atcB);
+                byte[] e = EmvCrypto.des3(kd, block);
+                cvc3T2 = Arrays.copyOfRange(e, e.length - 2, e.length);
+
+                byte[] ivT1 = hex(p("ivcvc3_t1", "").replaceAll("[^0-9A-Fa-f]", ""));
+                if (ivT1.length == 2) {
+                    byte[] e1 = EmvCrypto.des3(kd, Emv.cccBlock(ivT1, un, atcB));
+                    cvc3T1 = Arrays.copyOfRange(e1, e1.length - 2, e1.length);
+                } else {
+                    tap("!! msd: IVCVC3_T1 not set - track 1 CVC3 will be 0000");
+                }
+            } catch (Exception ex) {
+                tap("!! msd: ccc failed: " + ex);
+            }
+        } else {
+            tap("!! msd: " + (iv.length != 2 ? "IVCVC3 not set" : "IMKCVC3 not set")
+                    + " - both CVC3s will be 0000");
+        }
+
+        String cvc3T2Hex = bytesToHex(cvc3T2);
+        String cvc3T1Hex = bytesToHex(cvc3T1);
+
+        // FINDING 2: dd1/dd2 come from the fields mastercardMsdGpo()
+        // cached when it actually built these buffers, not a fresh
+        // MsdTrack.ddStartTrack1/2 recomputed from whatever pan()/
+        // holder() happen to read right now - see mcMsdDdStartTrack1's
+        // own doc for why a live recompute can misalign the patch.
+        if (mcMsdTrack2Buf != null && mcMsdDdStartTrack2 >= 0) {
+            MsdTrack.patchCvc3Track2(mcMsdTrack2Buf, mcMsdDdStartTrack2, cvc3T2Hex);
+            MsdTrack.patchAtcTrack2(mcMsdTrack2Buf, mcMsdDdStartTrack2, atc);
+        }
+        if (mcMsdTrack1Buf != null && mcMsdDdStartTrack1 >= 0) {
+            MsdTrack.patchCvc3Track1(mcMsdTrack1Buf, mcMsdDdStartTrack1, cvc3T1Hex);
+            MsdTrack.patchAtcTrack1(mcMsdTrack1Buf, mcMsdDdStartTrack1, atc);
+        }
+
         byte[] body = cat(
-                tlv(0x9F61, hex("0000")),
-                tlv(0x9F60, hex("0000")),
-                tlv(0x9F36, hex(atc)));
+                tlv(0x9F61, cvc3T2),
+                tlv(0x9F60, cvc3T1),
+                tlv(0x9F36, atcB));
         commitAtc();
-        tap("-- msd: mastercard ccc atc=" + atc);
+        tap("-- msd: mastercard ccc atc=" + atc + " un=" + bytesToHex(un)
+                + " cvc3t2=" + cvc3T2Hex + " cvc3t1=" + cvc3T1Hex);
         return cat(tlv(0x77, body), SW_OK);
     }
 
@@ -2631,6 +2768,68 @@ public class ShadowApduService extends HostApduService {
             else if (ins == 0xAE) nGens++;
             else if (ins == 0x2A) nCccs++;
 
+            // FINDING 1: the MSD path (clause 1's FCI, clause 3's GPO
+            // guard, and the record/CCC builders) used to be reachable
+            // only when scriptMatch() found a line for this exact APDU -
+            // see the mastercardShape detection and the mcMsdSelect block
+            // further down, both inside the hit!=null branch below. A
+            // custom SCRIPT box line, or scripting turned off entirely,
+            // silently fell through to the pre-fix generic path (9F38
+            // still populated in the FCI, no 83 00 guard on the GPO at
+            // all) with no error or warning. Hoisted here, ahead of
+            // scriptMatch() entirely, so mode MSD (1) on Mastercard's own
+            // AID is unconditional for these four instructions - script
+            // only ever serves one this block does not claim.
+            if ("MASTERCARD".equals(activeProfile().name()) && mcMsdMode() == 1) {
+                if (isSelect) {
+                    byte[] selName = dataOf(apdu);
+                    if (Arrays.equals(selName, hex(aidFor(activeProfile())))) {
+                        byte[] out = cat(mastercardMsdFci(aidFor(activeProfile()), labelText()), SW_OK);
+                        tap("-- msd: fci (table 2.24 shape, ahead of script)");
+                        tap("<< " + bytesToHex(out));
+                        trackState(apdu, ins, out);
+                        return out;
+                    }
+                    // PPSE, Maestro's co-entry, a different AID entirely -
+                    // falls through to the ordinary dispatch, unmodified.
+                    // An exact match only, not a prefix: see
+                    // mastercardMsdFci()'s own doc for why.
+                } else if (ins == 0xA8) {
+                    // Clause 3: the data field must be exactly 83 00, or
+                    // refuse outright - see mastercardMsdGpo()'s own doc
+                    // for why a populated 9F38 would otherwise still
+                    // reach here from a terminal reading the OLD FCI.
+                    byte[] gpoData = dataOf(apdu);
+                    if (!Arrays.equals(gpoData, hex("8300"))) {
+                        tap("!! msd: gpo data field is " + bytesToHex(gpoData)
+                                + ", need exactly 8300 - refusing");
+                        return SW_MALFORMED;
+                    }
+                    byte[] out = cat(mastercardMsdGpo(), SW_OK);
+                    watchForStall();
+                    lastGpoSw = "9000";
+                    tap("-- msd: gpo (ahead of script)");
+                    tap("<< " + bytesToHex(out));
+                    trackState(apdu, ins, out);
+                    return out;
+                } else if (ins == 0xB2 && (p2 >> 3) == 1 && p1 == 1) {
+                    // Only SFI 1 record 1 - readRecord()'s own dispatch
+                    // (still reachable below, unreached by this profile/
+                    // mode now) answers anything else.
+                    byte[] out = cat(mastercardMsdRecord(), SW_OK);
+                    tap("-- msd: record sfi=1 rec=1 (ahead of script)");
+                    tap("<< " + bytesToHex(out));
+                    trackState(apdu, ins, out);
+                    return out;
+                } else if (ins == 0x2A) {
+                    byte[] out = mastercardMsdCcc(apdu);
+                    tap("-- msd: ccc (ahead of script)");
+                    tap("<< " + bytesToHex(out));
+                    trackState(apdu, ins, out);
+                    return out;
+                }
+            }
+
             String hit;
             if ((ins & 0xFF) == 0xA8) {
                 hit = sm;
@@ -2669,6 +2868,12 @@ public class ShadowApduService extends HostApduService {
                         // that AFL in place, pointing at the wrong record,
                         // which is why Mastercard never takes that branch
                         // at all, in any of its three modes.
+                        // FINDING 1: mode MSD (1) is no longer handled
+                        // here at all - it is caught unconditionally by
+                        // the early interception above, ahead of
+                        // scriptMatch(), before hit (and so this whole
+                        // branch) is ever reached. Only dual (2) and EMV
+                        // (the else below) still rely on a script line.
                         int mode = mcMsdMode();
                         if (mode == 2) {
                             // "A card that answers whatever the terminal
@@ -2676,10 +2881,6 @@ public class ShadowApduService extends HostApduService {
                             // by this box. See mastercardDualGpo()'s own doc.
                             body = mastercardDualGpo();
                             tap("-- script: dual GPO built from the card, not replayed");
-                        } else if (mode == 1) {
-                            // See mastercardMsdGpo()'s own doc.
-                            body = mastercardMsdGpo();
-                            tap("-- script: MSD GPO built from the card, not replayed");
                         } else {
                             // Build the response from the card instead of replaying the
                             // canned line - see mastercardGpoFromCard()'s own doc
@@ -2734,6 +2935,11 @@ public class ShadowApduService extends HostApduService {
                         tap("-- script ppse top aid=" + lastPpseTopAid);
                     }
                 }
+                // FINDING 1: clause 1's FCI override used to live here,
+                // behind an isSelect/mcMsdSelect check - deleted, not
+                // left inert, now that the early interception above
+                // (ahead of scriptMatch() entirely) catches that exact
+                // case unconditionally before hit is ever computed.
 
                 // THE AC WAS MACED OVER NOTHING HERE. The profile builds the GPO
                 // with an AC over an empty field, so a scripted tap handed the
@@ -2798,7 +3004,7 @@ public class ShadowApduService extends HostApduService {
                 // CCC answer (a real MSD-behaving terminal can still tap
                 // in dual mode) is included, not just the single-mode MSD case.
                 boolean mcCcc = "MASTERCARD".equals(activeProfile().name());
-                out = (mcCcc && mcMsdMode() != 0) ? mastercardMsdCcc() : ccc(apdu);
+                out = (mcCcc && mcMsdMode() != 0) ? mastercardMsdCcc(apdu) : ccc(apdu);
             } else if (ins == 0xCA) {
                 out = getData(apdu);
             } else if (ins == 0x20) {
@@ -3509,6 +3715,11 @@ public class ShadowApduService extends HostApduService {
         // serve alone, so this has to know the mode, not just "is this
         // MSD-ish." Routed by the SFI the terminal itself asked for,
         // never by this box past the GPO - see mastercardDualGpo()'s doc.
+        // FINDING 1: mode MSD (1) is no longer handled here at all - the
+        // early interception in processCommandApdu (ahead of
+        // scriptMatch() entirely) now catches sfi=1/rec=1 unconditionally
+        // for this profile in that mode, before this method is ever
+        // called for that case. Only dual (2) still reaches here.
         if ("MASTERCARD".equals(activeProfile().name())) {
             int mcMode = mcMsdMode();
             if (mcMode == 2) {
@@ -3520,9 +3731,6 @@ public class ShadowApduService extends HostApduService {
                     tap("-- rec sfi=2 rec=1 (mastercard dual: emv)");
                     return cat(mastercardDualEmvRecord(), SW_OK);
                 }
-            } else if (mcMode == 1 && sfi == 1 && rec == 1) {
-                tap("-- rec sfi=1 rec=1 (mastercard msd)");
-                return cat(mastercardMsdRecord(), SW_OK);
             }
         }
 

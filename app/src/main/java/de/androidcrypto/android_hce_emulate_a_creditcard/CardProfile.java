@@ -72,15 +72,23 @@ public interface CardProfile {
      * and scriptMatch matches by prefix, so a longer key misses and falls
      * through to ccc(), which needs an IMKCVC3 a dump cannot supply.
      *
-     * THE 1880/FORMAT-1 GPO HERE IS VISA AND AMEX ONLY. Mastercard's own MSD
-     * shapes come from ShadowApduService.mastercardMsdGpo() (AIP 5840, format
-     * 2) and mastercardMsdCcc(), reached through mastercardShape dispatch,
-     * not through this script at all - this default is never served for a
+     * THE FORMAT-1 GPO HERE IS VISA AND AMEX ONLY. Mastercard's own MSD
+     * shapes come from ShadowApduService.mastercardMsdGpo() (format 2) and
+     * mastercardMsdCcc(), reached through mastercardShape dispatch, not
+     * through this script at all - this default is never served for a
      * Mastercard card, in any mode. Neither ProfileMastercard nor anything
      * else overrides this method, so it still runs for a Mastercard profile
      * whenever msdScript() is called; what keeps its output off the wire for
      * that network is MainActivity.armMsdCard()'s own magstripe gate, not
      * anything in here - see that method's own note on why.
+     *
+     * AIP is Profiles.AIP_MSD (00 00), the same shared "claim nothing"
+     * constant mastercardMsdGpo() now reads too - this hardcoded line used
+     * to carry the literal 1880 (CV+TRM, the believed MSD bit) inline,
+     * missed when AIP_MSD was first introduced because it is a whole
+     * pre-built script line, not a call site that obviously reads a
+     * profile's msdAip(). Fixed here, in the same commit as the rest of the
+     * Visa family's MSD shape.
      */
     default String msdScript(String csc, String atc) {
         if (csc == null || csc.isEmpty() || atc == null || atc.isEmpty()) return null;
@@ -90,7 +98,7 @@ public interface CardProfile {
                 Tlv.t(0x9F61, Hex.hex(c)),
                 Tlv.t(0x9F36, Hex.hex(atc)));
 
-        return "80A80000=80061880080101009000" + "\n"
+        return "80A80000=8006" + Profiles.AIP_MSD + "080101009000" + "\n"
                 + "80AE=" + Hex.toHex(Tlv.t(0x77, body)) + "9000";
     }
 }
