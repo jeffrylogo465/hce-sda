@@ -207,6 +207,18 @@ public class MainActivity extends AppCompatActivity {
 
     private String appliedProfile = "";
 
+    /**
+     * FINDING 13: syncFieldsFromTrack2()'s own baseline for "has the
+     * TRACK 2 box itself actually changed since the last sync" - set
+     * whenever a slot binds (the loaded card's own stored track2) and
+     * after every sync. SERVICE (and the other track-derived fields)
+     * are the user's own, same reasoning as applyProfile()'s "THE
+     * SERVICE CODE IS THE USER'S" - the track2 box should only override
+     * a hand-edited SERVICE when IT is what moved, not on every save
+     * just because it still carries old digits.
+     */
+    private String lastSyncedTrack2 = "";
+
     /** One scan at a time. A second press cancels instead of stacking threads. */
     private volatile boolean scanning = false;
     private volatile boolean scanCancel = false;
@@ -482,6 +494,15 @@ public class MainActivity extends AppCompatActivity {
                     } else if (looksLikeCardBlock(t2)) {
                         applyCardBlock(t2);
                     }
+
+                    // FINDING 13: applyDump() (above) is a separate path
+                    // from syncFieldsFromTrack2() that ALSO derives
+                    // SERVICE from this box - the baseline has to move
+                    // here too, or a save right after this debounce
+                    // (track2 itself untouched since) would wrongly read
+                    // as "track2 just changed" and override a SERVICE
+                    // edit made after it.
+                    lastSyncedTrack2 = normaliseTrack2(t(etTrack2));
 
                     seedFromPan(digits(t(etPan)));
                 }, FILLER_TOKEN, 250);
@@ -1889,6 +1910,11 @@ public class MainActivity extends AppCompatActivity {
         etService.setText(prefs.getString(key(i, "service"), "201"));
         etDiscretionary.setText(prefs.getString(key(i, "discretionary"), ""));
         etTrack2.setText(prefs.getString(key(i, "track2"), ""));
+        // FINDING 13: the loaded card's own stored track2 is the
+        // baseline a later syncFieldsFromTrack2() compares against - a
+        // save right after binding must not read this unedited value as
+        // "changed" and override a SERVICE edit made since.
+        lastSyncedTrack2 = normaliseTrack2(t(etTrack2));
         etAid.setText(prefs.getString(key(i, "aid"), ""));
         etAip.setText(prefs.getString(key(i, "aip"), pf0 == null ? "1880" : pf0[2]));
         etAfl.setText(prefs.getString(key(i, "afl"), ""));
@@ -3117,6 +3143,11 @@ public class MainActivity extends AppCompatActivity {
                     if (expWanted.length() == 4) etExpiry.setText(expWanted);
                     if (svcWanted.length() == 3) etService.setText(svcWanted);
                     etTrack2.setText(t2.substring(0, sep + 1) + exp4 + svc3 + discWanted);
+                    // FINDING 13: this save just rebuilt track2 to match
+                    // the boxes - the NEXT save's "has track2 changed"
+                    // check must compare against what it now holds, not
+                    // the pre-rebuild value syncFieldsFromTrack2() saw.
+                    lastSyncedTrack2 = normaliseTrack2(t(etTrack2));
                 }
                 binding = false;
             }
@@ -3708,6 +3739,13 @@ public class MainActivity extends AppCompatActivity {
         int d = track2.indexOf('D');
         if (d <= 0) return;
 
+        // FINDING 13: only when the track2 box itself has changed since
+        // the last sync (a paste, a hand edit to the raw hex) does it
+        // get to override SERVICE - an empty box still wins it too, the
+        // same as every other first-fill case in this class.
+        boolean trackChanged = !track2.equals(lastSyncedTrack2);
+        lastSyncedTrack2 = track2;
+
         String pan  = digits(track2.substring(0, d));
         String tail = track2.substring(d + 1);
         String exp  = tail.length() >= 4 ? tail.substring(0, 4) : "";
@@ -3717,7 +3755,8 @@ public class MainActivity extends AppCompatActivity {
         binding = true;
         if (!pan.isEmpty() && !pan.equals(digits(t(etPan)))) etPan.setText(pan);
         if (!exp.isEmpty() && !exp.equals(t(etExpiry))) etExpiry.setText(exp);
-        if (!sc.isEmpty() && !sc.equals(t(etService))) etService.setText(sc);
+        if (!sc.isEmpty() && !sc.equals(t(etService))
+                && (t(etService).isEmpty() || trackChanged)) etService.setText(sc);
         if (!disc.equals(t(etDiscretionary))) etDiscretionary.setText(disc);
         binding = false;
     }

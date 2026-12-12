@@ -442,6 +442,34 @@ public class MainActivityCardLoadTest {
     }
 
     /**
+     * FINDING 13: syncFieldsFromTrack2() treated the TRACK 2 box as
+     * always authoritative over SERVICE - any save re-read whatever
+     * service digits the track2 box still carried and overwrote a
+     * separately hand-edited SERVICE box with them, even when the
+     * track2 box itself had not been touched since. The service code
+     * is the user's (see applyProfile()'s own doc, "THE SERVICE CODE IS
+     * THE USER'S") - sync now only pulls service from the track when
+     * the SERVICE box is empty, or when the track2 box has actually
+     * changed since the last sync.
+     */
+    @Test
+    public void serviceEdit_survivesSave_whenTrack2BoxIsUnchanged() {
+        type(etTrack2, "5555555555554444=291220114129745");
+        assertEquals("201", etService.getText().toString());
+
+        type(etService, "101");
+
+        activity.findViewById(R.id.btnSave).performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+
+        assertEquals("the hand-edited service code must survive a save when track2 is unchanged",
+                "101", etService.getText().toString());
+        assertEquals("the pref ShadowApduService.service() actually reads must agree",
+                "101", Prefs.get(RuntimeEnvironment.getApplication())
+                        .getString("card0_service", "<none>"));
+    }
+
+    /**
      * FIX: armMsdCard() used to seed etAtc straight from the DD's own
      * embedded ATC, unconditionally - a re-arm (paste/pick/seed) running
      * after a real tap had already advanced the service's committed
