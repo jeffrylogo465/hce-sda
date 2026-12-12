@@ -2331,20 +2331,100 @@ public class ShadowApduService extends HostApduService {
      * COMPUTE CRYPTOGRAPHIC CHECKSUM for the Mastercard MSD record above -
      * NOT ccc(), which reads msdRecord()'s own box-driven skeleton
      * (9F69/9F6A bitmaps, a UDOL) that mastercardMsdRecord() does not use
-     * and was never meant to. A placeholder for now: 77 { 9F61 02 0000,
-     * 9F60 02 0000, 9F36 02 <ATC> } - zero CVC3s for both tracks, the real
-     * ATC. No key material, no UN extraction, no 3DES - ccc() already has
-     * all of that built and tested for the box-driven MSD record; wiring
-     * it to this one is the next step of this change (see clauses 8/9).
+     * and was never meant to.
+     *
+     * Now wired to the real key material: KDCVC3/IVCVC3/IVCVC3_T1, the
+     * same boxes and the same block shape (IVCVC3 || UN || ATC, 3DES,
+     * low two bytes out) ccc() already uses - this was the "later work"
+     * that method's own doc deferred. The UN comes from the CCC command's
+     * own data field: this record's UDOL (9F69{9F6A=04}) names exactly
+     * four bytes, so with no further DOL entries to split on, the whole
+     * field IS the UN - clause 9's "accept >=4 bytes and use the last
+     * four" tolerates a longer field from a terminal that pads one, not a
+     * terminal that interprets the UDOL differently.
+     *
+     * PATCHES THE TRACK BUFFERS, DOES NOT JUST RETURN THE CVC3: a kernel
+     * that re-reads SFI 1 rec 1 after this (dual mode's own case) has to
+     * see the same digits reflected in 56/9F6B/57, or the patch would be
+     * invisible to anything but this one response. See MsdTrack's own
+     * doc for the exact bit positions.
+     *
+     * With no key configured (IVCVC3 or IMKCVC3 missing/malformed), both
+     * CVC3s default to zero and the tracks are patched with zeros - same
+     * on-the-wire shape as before this method computed anything real, so
+     * the existing no-key test keeps its original byte-exact assertion.
+     *
+     * 9F60 (track 1's own CVC3) is unconditional, not gated on IVCVC3_T1
+     * being set the way ccc()'s own cvc3T1 is: clause 9 is explicit that
+     * 9F60 is mandatory here, because this record always serves track 1 -
+     * ccc()'s own record is box-driven and may or may not carry one.
      */
-    private byte[] mastercardMsdCcc() {
+    private byte[] mastercardMsdCcc(byte[] apdu) {
+        int lc = Emv.lcOf(apdu);
+        if (lc < 4) {
+            tap("!! msd: ccc data field is " + lc + "B, need >=4");
+            return SW_MALFORMED;
+        }
+        int off = Emv.dataOff(apdu);
+        if (apdu.length < off + lc) {
+            tap("!! msd: ccc data field runs past the APDU");
+            return SW_MALFORMED;
+        }
+        byte[] d = Arrays.copyOfRange(apdu, off, off + lc);
+        byte[] un = Arrays.copyOfRange(d, d.length - 4, d.length);
+
         String atc = txnAtc();
+        byte[] atcB = EmvCrypto.atcField(Integer.parseInt(atc, 16));
+
+        byte[] iv = hex(p("ivcvc3", "").replaceAll("[^0-9A-Fa-f]", ""));
+        byte[] kd = kdCvc3();
+
+        byte[] cvc3T2 = new byte[2];
+        byte[] cvc3T1 = new byte[2];
+        if (iv.length == 2 && kd != null) {
+            try {
+                byte[] block = Emv.cccBlock(iv, un, atcB);
+                byte[] e = EmvCrypto.des3(kd, block);
+                cvc3T2 = Arrays.copyOfRange(e, e.length - 2, e.length);
+
+                byte[] ivT1 = hex(p("ivcvc3_t1", "").replaceAll("[^0-9A-Fa-f]", ""));
+                if (ivT1.length == 2) {
+                    byte[] e1 = EmvCrypto.des3(kd, Emv.cccBlock(ivT1, un, atcB));
+                    cvc3T1 = Arrays.copyOfRange(e1, e1.length - 2, e1.length);
+                } else {
+                    tap("!! msd: IVCVC3_T1 not set - track 1 CVC3 will be 0000");
+                }
+            } catch (Exception ex) {
+                tap("!! msd: ccc failed: " + ex);
+            }
+        } else {
+            tap("!! msd: " + (iv.length != 2 ? "IVCVC3 not set" : "IMKCVC3 not set")
+                    + " - both CVC3s will be 0000");
+        }
+
+        String cvc3T2Hex = bytesToHex(cvc3T2);
+        String cvc3T1Hex = bytesToHex(cvc3T1);
+
+        if (mcMsdTrack2Buf != null) {
+            int dd2 = MsdTrack.ddStartTrack2(pan());
+            MsdTrack.patchCvc3Track2(mcMsdTrack2Buf, dd2, cvc3T2Hex);
+            MsdTrack.patchAtcTrack2(mcMsdTrack2Buf, dd2, atc);
+        }
+        if (mcMsdTrack1Buf != null) {
+            byte[] h = holder();
+            String name = h == null ? "" : new String(h, StandardCharsets.ISO_8859_1);
+            int dd1 = MsdTrack.ddStartTrack1(pan(), name);
+            MsdTrack.patchCvc3Track1(mcMsdTrack1Buf, dd1, cvc3T1Hex);
+            MsdTrack.patchAtcTrack1(mcMsdTrack1Buf, dd1, atc);
+        }
+
         byte[] body = cat(
-                tlv(0x9F61, hex("0000")),
-                tlv(0x9F60, hex("0000")),
-                tlv(0x9F36, hex(atc)));
+                tlv(0x9F61, cvc3T2),
+                tlv(0x9F60, cvc3T1),
+                tlv(0x9F36, atcB));
         commitAtc();
-        tap("-- msd: mastercard ccc atc=" + atc);
+        tap("-- msd: mastercard ccc atc=" + atc + " un=" + bytesToHex(un)
+                + " cvc3t2=" + cvc3T2Hex + " cvc3t1=" + cvc3T1Hex);
         return cat(tlv(0x77, body), SW_OK);
     }
 
@@ -2776,7 +2856,7 @@ public class ShadowApduService extends HostApduService {
                 // CCC answer (a real MSD-behaving terminal can still tap
                 // in dual mode) is included, not just the single-mode MSD case.
                 boolean mcCcc = "MASTERCARD".equals(activeProfile().name());
-                out = (mcCcc && mcMsdMode() != 0) ? mastercardMsdCcc() : ccc(apdu);
+                out = (mcCcc && mcMsdMode() != 0) ? mastercardMsdCcc(apdu) : ccc(apdu);
             } else if (ins == 0xCA) {
                 out = getData(apdu);
             } else if (ins == 0x20) {

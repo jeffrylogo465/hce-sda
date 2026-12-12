@@ -664,11 +664,16 @@ public class ShadowApduServicePpseTest {
     }
 
     /**
-     * mastercardMsdCcc() - a placeholder, not ccc()'s real CVC3 (that
-     * method reads a different record shape, see its own doc): 77
-     * { 9F61 02 0000, 9F60 02 0000, 9F36 02 <ATC> }. "atc" boxed to 0005
-     * so the served 9F36 (0006, the next value) is fully predictable
-     * rather than depending on this class's own default.
+     * mastercardMsdCcc() WITH NO KEY CONFIGURED (no "ivcvc3"/"imkcvc3"
+     * boxes set): both CVC3s default to zero, same on-the-wire shape as
+     * before this method computed anything real - 77 { 9F61 02 0000,
+     * 9F60 02 0000, 9F36 02 <ATC> }. Byte-exact value is UNCHANGED from
+     * before mastercardMsdCcc() was wired to real key material, because
+     * the no-key default path produces the same zeros either way - see
+     * mastercardMsdCcc_withRealKeyMaterial_computesAndPatchesTheCvc3s
+     * below for the keyed case. "atc" boxed to 0005 so the served 9F36
+     * (0006, the next value) is fully predictable rather than depending
+     * on this class's own default.
      */
     @Test
     public void mastercardMsdCcc_isZeroedCvc3sPlusTheRealAtc_byteExact() {
@@ -683,6 +688,93 @@ public class ShadowApduServicePpseTest {
 
         assertEquals("770F9F610200009F600200009F360200069000",
                 send("802A8E8004000000000000"));
+    }
+
+    /**
+     * mastercardMsdCcc() WITH REAL KEY MATERIAL (IMKCVC3/IVCVC3/IVCVC3_T1
+     * boxed): computes the expected CVC3s INDEPENDENTLY, by calling the
+     * same EmvCrypto primitives (iccMasterKeys/des3) and Emv.cccBlock()
+     * this method itself calls, rather than hardcoding a value pulled
+     * from nowhere - this proves the wiring (the service reaches the
+     * boxed key material and the UN the CCC command actually carried),
+     * not a re-derivation of 3DES the test would just be trusting anyway.
+     *
+     * ALSO PROVES THE PATCH IS DURABLE ACROSS A RE-READ IN THE SAME TAP:
+     * reads SFI 1 rec 1 again after the CCC (dual mode's own SFI 1 is
+     * exactly this re-read case) and checks the computed CVC3/ATC digits
+     * are the ones now embedded in 56 and 9F6B, at the bit positions
+     * MsdTrack decodes from 9F62/9F63/9F65/9F66 - not the zero template
+     * the first READ RECORD served, which mastercardMsdRecord_sfi1Rec1_
+     * byteExact above already pins.
+     */
+    @Test
+    public void mastercardMsdCcc_withRealKeyMaterial_computesAndPatchesTheCvc3s() throws Exception {
+        setProfile("MASTERCARD");
+        setMsd(true);
+        setAtc("0005");
+        Prefs.get(RuntimeEnvironment.getApplication()).edit()
+                .putString("card0_imkcvc3", "0123456789ABCDEF0123456789ABCDEF")
+                .putString("card0_ivcvc3", "1122")
+                .putString("card0_ivcvc3_t1", "3344")
+                .commit();
+        start();
+        send(SELECT_PPSE);
+        send(SELECT_A0000000041010);
+        send("80A8000002830000");
+        send("00B2010C00");
+
+        String un = "A1B2C3D4";
+        String resp = send("802A8E8004" + un);
+
+        byte[] kd = EmvCrypto.iccMasterKeys("0123456789ABCDEF0123456789ABCDEF", "4111111111111111", "01")[0];
+        byte[] kd2 = EmvCrypto.iccMasterKeys("0123456789ABCDEF0123456789ABCDEF", "4111111111111111", "01")[1];
+        byte[] fullKd = Emv.concat(kd, kd2);
+        byte[] atcB = EmvCrypto.atcField(6); // "atc" 0005 -> next 0006
+
+        byte[] cvc3T2 = tail2(EmvCrypto.des3(fullKd, Emv.cccBlock(Hex.hex("1122"), Hex.hex(un), atcB)));
+        byte[] cvc3T1 = tail2(EmvCrypto.des3(fullKd, Emv.cccBlock(Hex.hex("3344"), Hex.hex(un), atcB)));
+        String cvc3T2Hex = Hex.toHex(cvc3T2);
+        String cvc3T1Hex = Hex.toHex(cvc3T1);
+
+        assertEquals("770F9F6102" + cvc3T2Hex + "9F6002" + cvc3T1Hex + "9F3602" + Hex.toHex(atcB) + "9000", resp);
+
+        // Re-read SFI 1 rec 1 - the patch must still be there.
+        String reread = send("00B2010C00");
+        byte[] rec = Hex.hex(reread.substring(0, reread.length() - 4));
+        byte[] t1 = Emv.findTag(rec, 0x56);
+        byte[] t2 = Emv.findTag(rec, 0x9F6B);
+        assertNotNull(t1);
+        assertNotNull(t2);
+
+        int dd1 = MsdTrack.ddStartTrack1("4111111111111111", "");
+        int dd2 = MsdTrack.ddStartTrack2("4111111111111111");
+
+        // patchCvc3Track1/2 write only the RIGHTMOST 3 of the 4 hex digits
+        // (q=3) - see MsdTrack.last(), same truncation mastercardMsdCcc()
+        // itself applies before patching.
+        assertEquals(cvc3T1Hex.substring(1), asciiAt(t1, dd1 + 42, 3));
+        assertEquals("0006", asciiAt(t1, dd1 + 35, 4));
+        assertEquals(cvc3T2Hex.substring(1), bcdAt(t2, dd2 + 10, 3));
+        assertEquals("0006", bcdAt(t2, dd2 + 6, 4));
+    }
+
+    private static byte[] tail2(byte[] e) {
+        return java.util.Arrays.copyOfRange(e, e.length - 2, e.length);
+    }
+
+    private static String asciiAt(byte[] t, int off, int n) {
+        return new String(t, off, n, java.nio.charset.StandardCharsets.ISO_8859_1);
+    }
+
+    private static String bcdAt(byte[] t, int nibbleOff, int n) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            int nn = nibbleOff + i;
+            int b = t[nn / 2] & 0xFF;
+            int v = (nn & 1) == 0 ? (b >> 4) & 0xF : b & 0xF;
+            sb.append(Integer.toHexString(v).toUpperCase());
+        }
+        return sb.toString();
     }
 
     /**
