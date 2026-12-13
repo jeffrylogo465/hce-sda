@@ -726,9 +726,15 @@ public class ShadowApduServicePpseTest {
      * mastercardMsdRecord(): SFI 1 rec 1, the record the GPO's AFL above
      * points to. Tag order per clause 5 of the brief this change
      * implements - 9F6C, 9F62, 9F63, 56, 9F64, 9F65, 9F66, 9F6B, 9F67 -
-     * pinned exactly as given, then 9F69{9F6A} and the self-sufficiency
-     * addendum's 57/5F24 appended, since that order list has no slot for
-     * them (see mastercardMsdRecord()'s own doc on why they are kept).
+     * pinned exactly as given, then the self-sufficiency addendum's
+     * 57/5F24 appended, since that order list has no slot for them (see
+     * mastercardMsdRecord()'s own doc on why they are kept). NO 9F69
+     * UDOL (FINDING 1): the old tlv(0x9F69, tlv(0x9F6A, {0x04})) put the
+     * 0x04 value byte in the tag slot of a length-1 DOL entry, so
+     * udolLen() read 1 instead of 4 - deleted outright, since the card's
+     * copy is optional and absent falls back to the terminal's own
+     * DF811A Default UDOL = 9F6A04, the same 4-byte UN mastercardMsdCcc()
+     * already assumes.
      *
      * CORRECTED FROM THIS TEST'S OWN EARLIER VALUES: 9F62/9F65 (PCVC3) go
      * from zeroed to 000000000038/0038, and 9F63/9F66 (PUNATC) from
@@ -760,11 +766,11 @@ public class ShadowApduServicePpseTest {
         send(SELECT_A0000000041010);
         send("80A8000002830000");
 
-        assertEquals("7081AB9F6C0200019F62060000000000389F630600000000FE00"
+        assertEquals("7081A49F6C0200019F62060000000000389F630600000000FE00"
                         + "564842343131313131313131313131313131315E5E3331313232303130303030303030303030303030303030303030303030303030303030303030303030303030303030303030303046"
                         + "9F6401049F650200389F66021FC0"
                         + "9F6B134111111111111111D31122010000000000000F"
-                        + "9F6701049F69049F6A0104"
+                        + "9F670104"
                         + "57134111111111111111D31122010000000000000F"
                         + "5F2403311201"
                         + "9000",
@@ -1217,11 +1223,11 @@ public class ShadowApduServicePpseTest {
         send("80A8000002830000");
 
         String resp = send("00B2010C00");
-        assertEquals("7081AB9F6C0200019F62060000000000389F630600000000FE00"
+        assertEquals("7081A49F6C0200019F62060000000000389F630600000000FE00"
                         + "564842343131313131313131313131313131315E5E3331313232303130303030303030303030303030303030303030303030303030303030303030303030303030303030303030303046"
                         + "9F6401049F650200389F66021FC0"
                         + "9F6B134111111111111111D31122010000000000000F"
-                        + "9F6701049F69049F6A0104"
+                        + "9F670104"
                         + "57134111111111111111D31122010000000000000F"
                         + "5F2403311201"
                         + "9000",
@@ -1249,7 +1255,7 @@ public class ShadowApduServicePpseTest {
         send(SELECT_A0000000041010);
         send("80A8000002830000");
 
-        assertEquals("7081919F420208405F24033112015A0841111111111111115F3401019F0702FFC09F080200029F4A01828C159F02069F03069F1A0295055F2A029A039C019F37048D189F02069F03069F1A0295055F2A029A039C019F37049F34038E0C00000000000000005E071F039F0D0500000000009F0E0500000000009F0F0500000000005F28020840570C4111111111111111D3112201"
+        assertEquals("7081939F420208405F24033112015F25032511015A0841111111111111115F3401019F0702FFC09F080200028C159F02069F03069F1A0295055F2A029A039C019F37048D189F02069F03069F1A0295055F2A029A039C019F37049F34038E0C00000000000000005E071F039F0D05B4508400009F0E0500000000009F0F05B4708480005F28020840570C4111111111111111D3112201"
                         + "9000",
                 send("00B2011400"));
     }
@@ -1271,8 +1277,8 @@ public class ShadowApduServicePpseTest {
         String sfi2 = send("00B2011400");
         String sfi1 = send("00B2010C00");
 
-        assertTrue("SFI 2 must be the EMV record (57/8C/8D/8E/9F4A), not the MSD one",
-                sfi2.contains("9F4A0182") && !sfi2.contains("9F6C"));
+        assertTrue("SFI 2 must be the EMV record (57/8C/8D/8E/5F25), not the MSD one",
+                sfi2.contains("5F25") && !sfi2.contains("9F6C"));
         assertTrue("SFI 1 must be the MSD record (9F6C/9F6B), not the EMV one",
                 sfi1.contains("9F6C0200") && sfi1.contains("9F6B") && !sfi1.contains("8C159F02"));
     }

@@ -1940,17 +1940,18 @@ public class ShadowApduService extends HostApduService {
      * isBypass()'s own doc for why 9F0D/9F0E/9F0F need no equivalent
      * override: they are already unconditional zeros above, toggle or not.
      *
-     * 9F4A (the SDA tag list) is 82: a real Mastercard M/Chip card dump (a
-     * QA reader app's own bundled test-card script, decompiled from its
-     * .NET assembly) carries exactly this value in the record its own AFL
-     * flags for offline data authentication - tag 82 (the AIP) is the only
-     * tag beyond this record's own data that the SDA signature covers.
-     * This record IS that ODA-flagged record (see mastercardGpoFromCard()'s
-     * AFL, entry 1); the key material that would verify the signature - CA
-     * index, issuer cert, the signature itself - is deliberately NOT here.
-     * The same real dump keeps that group in a separate record its AFL
-     * does NOT flag for ODA - see keyChainRecord() below, and
-     * mastercardGpoFromCard()'s AFL entry 2.
+     * NO 9F4A (FINDING 5): a real Mastercard M/Chip card dump (a QA reader
+     * app's own bundled test-card script, decompiled from its .NET
+     * assembly) carries 9F4A=82 in the record its own AFL flags for
+     * offline data authentication, because that dump's own AIP claims
+     * SDA. This project's own AIP_MC (1880, DO NOT TOUCH) claims no SDA -
+     * copying the dump's 9F4A verbatim without its AIP would leave an
+     * SDA tag list on a card that says, in its own AIP, that it cannot do
+     * SDA; a kernel that cross-checks the two can read that as badly
+     * personalised data before it ever reaches signature verification.
+     * keyChainRecord() below (CA index, issuer cert, the SDA signature
+     * itself) stays - it is dead weight with no 9F4A pointing at it, but
+     * harmless, and removing it is not part of this change.
      */
     private byte[] syntheticRecord() {
         String panS = pan();
@@ -1963,18 +1964,34 @@ public class ShadowApduService extends HostApduService {
         return tlv(0x70, cat(
                 tlv(0x9F42, hex("0840")),
                 tlv(0x5F24, hex(expS)),
+                // FINDING 5: 5F25 (application effective date) added
+                // right after 5F24 (expiry) - the real card's own record
+                // (SoK Listing 3) carries both; this record had the
+                // expiry with no effective date at all. 9F4A (AFL-entry
+                // ODA flag) is gone: AIP_MC (1880, DO NOT TOUCH) claims no
+                // SDA, so a 9F4A tag list here pointed at a capability
+                // the card's own AIP says it does not have - a mismatch a
+                // kernel can read as badly personalised data before it
+                // ever gets to checking a signature.
+                tlv(0x5F25, hex("251101")),
                 tlv(0x5A, hex(panS)),
                 tlv(0x5F34, hex(psnS)),
                 h == null ? new byte[0] : tlv(0x5F20, h),
                 tlv(0x9F07, hex("FFC0")),
                 tlv(0x9F08, hex("0002")),
-                tlv(0x9F4A, hex("82")),
                 tlv(0x8C, hex(dol("cdol1", CDOL1))),
                 tlv(0x8D, hex(dol("cdol2", CDOL2))),
                 tlv(0x8E, hex(isBypass() ? CVMLIST : cvmBox())),
-                tlv(0x9F0D, hex("0000000000")),
+                // FINDING 4: 9F0D/9F0F (IAC-Default / IAC-Online) are now
+                // the real card's own values (SoK Listing 3) instead of
+                // all-zero placeholders - an all-zero IAC-Default/Online
+                // against a non-zero TVR never forces decline/online on
+                // those two action codes, silently relying on IAC-Denial
+                // (9F0E) and the terminal's own TAC alone. 9F0E stays
+                // 0000000000 - the real card's own IAC-Denial is zero too.
+                tlv(0x9F0D, hex("B450840000")),
                 tlv(0x9F0E, hex("0000000000")),
-                tlv(0x9F0F, hex("0000000000")),
+                tlv(0x9F0F, hex("B470848000")),
                 tlv(0x5F28, hex("0840")),
                 tlv(0x57, track2())));
     }
@@ -1985,11 +2002,12 @@ public class ShadowApduService extends HostApduService {
      *
      * CA public key index (8F), issuer PK exponent (9F32), issuer PK
      * remainder (92), issuer PK certificate (90), and the SDA signature
-     * itself - Signed Static Application Data (93). This grouping and the
-     * 93/9F4A split come straight from the real Mastercard M/Chip dump
-     * syntheticRecord()'s own doc cites: that card's SDA-flagged record
-     * holds only ordinary card data plus 9F4A, while the key chain and the
-     * signature sit in separate records its AFL does not flag for ODA.
+     * itself - Signed Static Application Data (93). This grouping comes
+     * from the real Mastercard M/Chip dump syntheticRecord()'s own doc
+     * cites, which keeps the key chain and signature in a separate record
+     * its AFL does not flag for ODA - unlike that dump, this project's
+     * own ODA-flagged record (syntheticRecord()) carries no 9F4A pointing
+     * back at this one (FINDING 5: this project's AIP claims no SDA).
      *
      * NO ICC KEY TAGS (9F46/9F47/9F48) HERE ON PURPOSE: those back DDA/CDA,
      * which need a live per-transaction signature (9F4B in GENERATE AC)
@@ -2306,8 +2324,8 @@ public class ShadowApduService extends HostApduService {
      * Interface Spec v2.0 Table 4.1 / clause 5 of this change's own
      * brief: 9F6C, 9F62, 9F63, 56 (track 1), 9F64, 9F65, 9F66, 9F6B
      * (track 2), 9F67, in that order - byte-exact, not reordered to this
-     * class's usual tag-number sequence. 9F69/9F6A (the UDOL, naming the
-     * CCC data field as exactly 4 bytes), then 57 and 5F24 (the
+     * class's usual tag-number sequence. No 9F69/9F6A UDOL (FINDING 1 -
+     * see this method's own 9F67 doc below for why): 57 and 5F24 (the
      * self-sufficiency addendum below) are appended after, since the
      * brief's own order list has no slot for them.
      *
@@ -2352,7 +2370,16 @@ public class ShadowApduService extends HostApduService {
                 tlv(0x9F66, hex("1FC0")),
                 tlv(0x9F6B, mcMsdTrack2Buf),
                 tlv(0x9F67, hex("04")),
-                tlv(0x9F69, tlv(0x9F6A, hex("04"))),
+                // FINDING 1: no 9F69 UDOL here. mastercardMsdCcc() used to
+                // build it as tlv(0x9F69, tlv(0x9F6A, {0x04})), which puts
+                // the 0x04 value byte in the TAG slot of a length-1 DOL
+                // entry - "9F69 04 9F6A 01 04" parses as UDOL length 1
+                // (udolLen()==1) plus a dangling 04, not the 4-byte UN this
+                // record's own CCC handler needs. 9F69 is optional on the
+                // card; with it absent the kernel falls back to DF811A
+                // Default UDOL = 9F6A04, exactly the 4-byte UN
+                // mastercardMsdCcc() already assumes (unLen()/unOffset()/
+                // udolLen() each default to 4/0/4 on a missing UDOL).
                 // Self-sufficiency addendum: a kernel reading SFI 1 alone
                 // (dual mode's MSD half, or single-mode MSD) must still
                 // find a PAN and expiry - 57 here is the SAME bytes as
@@ -2395,19 +2422,19 @@ public class ShadowApduService extends HostApduService {
 
     /**
      * COMPUTE CRYPTOGRAPHIC CHECKSUM for the Mastercard MSD record above -
-     * NOT ccc(), which reads msdRecord()'s own box-driven skeleton
-     * (9F69/9F6A bitmaps, a UDOL) that mastercardMsdRecord() does not use
-     * and was never meant to.
+     * NOT ccc(), which reads msdRecord()'s own box-driven skeleton (a
+     * different profile method entirely) that mastercardMsdRecord() does
+     * not use and was never meant to.
      *
      * Now wired to the real key material: KDCVC3/IVCVC3/IVCVC3_T1, the
      * same boxes and the same block shape (IVCVC3 || UN || ATC, 3DES,
      * low two bytes out) ccc() already uses - this was the "later work"
      * that method's own doc deferred. The UN comes from the CCC command's
-     * own data field: this record's UDOL (9F69{9F6A=04}) names exactly
-     * four bytes, so with no further DOL entries to split on, the whole
-     * field IS the UN - clause 9's "accept >=4 bytes and use the last
-     * four" tolerates a longer field from a terminal that pads one, not a
-     * terminal that interprets the UDOL differently.
+     * own data field, located via unOffset()/unLen()/udolLen() against
+     * mastercardMsdRecord() (FINDING 2) - with no 9F69 UDOL on that record
+     * (FINDING 1), all three default to 4/0/4, so the field must be
+     * exactly 4 bytes and is the UN verbatim; a mismatched length is
+     * refused (SW_MALFORMED), not padded or truncated.
      *
      * PATCHES THE TRACK BUFFERS, DOES NOT JUST RETURN THE CVC3: a kernel
      * that re-reads SFI 1 rec 1 after this (dual mode's own case) has to
@@ -2438,18 +2465,35 @@ public class ShadowApduService extends HostApduService {
             seedMsdTrackBuffers();
         }
 
+        // FINDING 2: the skeleton (mastercardMsdRecord(), now with no 9F69
+        // UDOL per FINDING 1) drives the field width/offset/UN-length via
+        // the same unOffset()/unLen()/udolLen() helpers ccc() already uses
+        // for the generic path, instead of a hardcoded "lc<4, last 4
+        // bytes" literal - a future UDOL change on this record can no
+        // longer desync this method from it the way it desynced before.
+        byte[] rec = mastercardMsdRecord();
+
         int lc = Emv.lcOf(apdu);
-        if (lc < 4) {
-            tap("!! msd: ccc data field is " + lc + "B, need >=4");
-            return SW_MALFORMED;
-        }
         int off = Emv.dataOff(apdu);
-        if (apdu.length < off + lc) {
-            tap("!! msd: ccc data field runs past the APDU");
+        byte[] d = (lc > 0 && apdu.length >= off + lc)
+                ? Arrays.copyOfRange(apdu, off, off + lc)
+                : new byte[0];
+
+        int need = udolLen(rec);
+        if (d.length != need) {
+            tap("!! msd: ccc data field is " + d.length + "B, descriptor asks " + need
+                    + " - refusing, not padding");
             return SW_MALFORMED;
         }
-        byte[] d = Arrays.copyOfRange(apdu, off, off + lc);
-        byte[] un = Arrays.copyOfRange(d, d.length - 4, d.length);
+
+        int uo = unOffset(rec);
+        int unWidth = unLen(rec);
+        if (uo + unWidth > d.length) {
+            tap("!! msd: 9F6A offset " + uo + " len " + unWidth
+                    + " past the " + d.length + "B field");
+            return SW_MALFORMED;
+        }
+        byte[] un = Arrays.copyOfRange(d, uo, uo + unWidth);
 
         String atc = txnAtc();
         byte[] atcB = EmvCrypto.atcField(Integer.parseInt(atc, 16));

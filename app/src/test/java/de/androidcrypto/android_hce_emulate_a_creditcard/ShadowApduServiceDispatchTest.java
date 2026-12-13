@@ -52,10 +52,14 @@ public class ShadowApduServiceDispatchTest {
                 Hex.toHex(send("00A404000E325041592E5359532E4444463031")));
     }
 
+    /**
+     * FINDING 7: 9F27 is now 80 (ARQC) rather than 40 (TC) even with no
+     * key - see Profiles.gpoVisa()'s own doc.
+     */
     @Test
     public void gpo_returnsFormat2TemplateAnd9000() {
         assertEquals(
-                "772D820258009404080101009F260800000000000000009F2701409F3602001C"
+                "772D820258009404080101009F260800000000000000009F2701809F3602001C"
                         + "9F1007060112000000009F6C0230809000",
                 Hex.toHex(send("80A8000002830000")));
     }
@@ -70,13 +74,12 @@ public class ShadowApduServiceDispatchTest {
     @Test
     public void readRecord_returnsRecordAnd9000() {
         assertEquals(
-                "7081919F420208405F24033112015A0841111111111111115F3401019F0702FFC0"
+                "7081939F420208405F24033112015F25032511015A0841111111111111115F3401019F0702FFC0"
                         + "9F08020002"
-                        + "9F4A0182"
                         + "8C159F02069F03069F1A0295055F2A029A039C019F37048D18"
                         + "9F02069F03069F1A0295055F2A029A039C019F37049F34038E0C"
-                        + "00000000" + "00000000" + "5E071F039F0D0500000000009F0E0500000000009F0F05"
-                        + "00000000005F28020840570C4111111111111111D31122019000",
+                        + "00000000" + "00000000" + "5E071F039F0D05B4508400009F0E0500000000009F0F05"
+                        + "B4708480005F28020840570C4111111111111111D31122019000",
                 Hex.toHex(send("00B2010C00")));
     }
 

@@ -419,30 +419,39 @@ final class Emv {
      *   1  requested AAC                      -> AAC
      *   2  forced CID                         -> it (ARQC without a key downgrades to TC,
      *                                              same reasoning as decideCid's own rung 6)
-     *   3  requested ARQC (P1 80)             -> ARQC if haveKey, else TC
-     *   4  escalate (a second GEN AC, again
+     *   3  requested ARQC (P1 80), no force,
+     *      no key                             -> ARQC (FINDING 6, see below)
+     *   4  requested ARQC (P1 80)             -> ARQC if haveKey, else rung 3 already fired
+     *   5  escalate (a second GEN AC, again
      *      requesting TC, after the first
      *      one already answered TC)          -> ARQC if haveKey, else TC
-     *   5  overFloor (requested TC, P1 40,
+     *   6  overFloor (requested TC, P1 40,
      *      but the card's own risk check -
      *      9F02 above the floor limit - says
      *      otherwise)                         -> ARQC if haveKey, else TC
-     *   6  otherwise (requested TC, under
+     *   7  otherwise (requested TC, under
      *      the floor, no escalation)          -> TC
      *
-     * Rungs 3/4/5 collapse to the same "want ARQC, downgrade if no key"
-     * shape on purpose - a terminal asking outright (P1 80), this card's
-     * own retry-abuse check, and this card's own amount check all reach
-     * the same place: something besides the plain "P1 40, first ask,
-     * under floor" case wants the issuer to see this one.
+     * Rungs 4/5/6 collapse to the same "want ARQC, downgrade if no key"
+     * shape on purpose - this card's own retry-abuse check and its own
+     * amount check reach the same place: something besides the plain
+     * "P1 40, first ask, under floor" case wants the issuer to see this
+     * one. A requested ARQC (P1 80, rung 3) is NOT part of that group:
+     * see FINDING 6.
      *
-     * WITH NO KEY, EVERY RUNG BELOW THIS COLLAPSES TO TC - including rung 3,
-     * a requested ARQC (P1 80). Policy is deliberate, not a missing
-     * capability: an offline TC still gets a receipt and a completed
-     * protocol, a dummy-key AAC proves nothing an AAC is supposed to prove,
-     * and the zero cryptogram computeAc() would produce with no key cannot
-     * verify as either one - there is nothing to gain by matching what the
-     * terminal asked for when there is no key to back the answer.
+     * FINDING 6 - CHANGED: a requested ARQC (P1 80) is now answered with
+     * ARQC even with no key (rung 3, checked before the keyless-downgrade
+     * rung below). This reverses this method's own earlier policy, which
+     * downgraded P1 80 to TC like every other keyless rung: for the
+     * walk-through this change targets (a full tap ending in a receipted
+     * DECLINE), a card that answers TC to a terminal that explicitly
+     * asked for ARQC is an OFFLINE APPROVAL the issuer only reverses
+     * later, not the online decline the terminal would otherwise reach -
+     * the wrong failure mode for proving protocol shape. Escalation and
+     * overFloor (rungs 5/6) still downgrade to TC with no key: those are
+     * this card's OWN decision to ask for ARQC, not the terminal's, and
+     * answering ARQC there as well would be substituting this card's
+     * judgement for a terminal that asked for TC, not conforming to it.
      */
     static byte decideCidP1Driven(int requested,
                                    boolean haveKey,
@@ -454,7 +463,7 @@ final class Emv {
         if (hasForce) {
             return (forcedCid == CID_ARQC && !haveKey) ? CID_TC : forcedCid;
         }
-        if (!haveKey) return CID_TC;
+        if (!haveKey) return (requested == 0x80) ? CID_ARQC : CID_TC;
         boolean wantArqc = requested == 0x80 || escalateToArqc || overFloor;
         return wantArqc ? CID_ARQC : CID_TC;
     }
