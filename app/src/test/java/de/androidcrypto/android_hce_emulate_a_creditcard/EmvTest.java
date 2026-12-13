@@ -385,11 +385,19 @@ public class EmvTest {
 
     // --------------------------------------------------------------- Visa CID
 
-    /** A keyless Visa GPO still answers TC - the honest offline answer. */
+    /**
+     * FINDING 7 - CHANGED (was gpoVisaAnswersTcWithoutAKey, asserting
+     * 9F270140/TC): a keyless Visa GPO now answers ARQC too - qVSDC has
+     * no TVR/TAC fallback the way Kernel 2's GENERATE AC does, so a TC
+     * here is this card's own unilateral offline approval rather than
+     * something the terminal's risk management can still weigh in on;
+     * claiming ARQC outright, keyed or not, is what reaches a
+     * terminal-driven online decline instead.
+     */
     @Test
-    public void gpoVisaAnswersTcWithoutAKey() {
+    public void gpoVisaAnswersArqcEvenWithoutAKey() {
         String line = Profiles.gpoVisa("06011200000000", "001B", "0000000000000000");
-        assertTrue(line.contains("9F270140"));
+        assertTrue(line.contains("9F270180"));
     }
 
     /** A keyed Visa GPO answers ARQC, so the CTQ takes the tap online. */

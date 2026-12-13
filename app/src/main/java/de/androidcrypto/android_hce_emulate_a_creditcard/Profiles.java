@@ -309,15 +309,18 @@ public final class Profiles {
     // the GPO, so the cryptogram and CID belong here and there is no GENERATE
     // AC round trip. Both lengths are computed.
     //
-    // THE CID FOLLOWS THE CRYPTOGRAM. It used to be a hardcoded 9F270140 - TC
-    // always - even when a real ARQC was being carried in the same template. A
-    // qVSDC kernel treats a TC from a card with no DDA bit as a failed offline
-    // authentication and has no TVR/TAC path to fall back on, so the tap died
-    // with a correct ARQC sitting right next to it. Eight zero bytes mean no
-    // key, and only then is TC the honest answer.
+    // THE CID IS ALWAYS 80 (ARQC), REGARDLESS OF WHETHER THE CRYPTOGRAM IS
+    // KEYED (FINDING 7). It used to be a hardcoded 9F270140 - TC always -
+    // even when a real ARQC was being carried in the same template; that was
+    // fixed by keying the CID off the AC itself (ARQC when the eight-zero
+    // placeholder was replaced by a real key, TC otherwise). Reversed again
+    // here: qVSDC has no TVR/TAC fallback path the way Kernel 2's GENERATE AC
+    // does - a TC answer here is this card's own unilateral offline approval,
+    // not something the terminal's own risk management ever gets to weigh in
+    // on, so for a full walk-through that ends in a terminal-driven online
+    // decline the card must claim ARQC outright, keyed or not.
     static String gpoVisa(String iad, String atc, String arqc) {
-        boolean keyed = arqc != null && arqc.length() == 16 && !arqc.matches("0{16}");
-        String cid = keyed ? "80" : "40";
+        String cid = "80";
         String body = "8202" + AIP_VISA
                 + AFL_ONE
                 + "9F2608" + arqc
