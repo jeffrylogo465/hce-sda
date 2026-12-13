@@ -57,9 +57,13 @@ public final class ProfileMastercard implements CardProfile {
     // 9F6B not 57, and the CSC's position has to be described.
     //
     // Kernel 2 will not place the CSC without 9F65 over the PAN, 9F66 over the DD
-    // region, 9F67 for nUN and a 9F69 UDOL naming 9F6A. The bitmaps are derived
-    // from the actual offsets, so they stay right if the PAN length changes - a
-    // hand-written bitmap is the same class of bug as a hand-written length.
+    // region, 9F67 for nUN. The bitmaps are derived from the actual offsets, so
+    // they stay right if the PAN length changes - a hand-written bitmap is the
+    // same class of bug as a hand-written length. NO 9F69 UDOL: that tag is
+    // optional on the card, and malformed here (see Finding 1 in
+    // ShadowApduService.mastercardMsdRecord()'s own doc) - with it absent the
+    // kernel falls back to DF811A Default UDOL = 9F6A04, the same 4-byte UN
+    // this record's own CCC path already assumes.
     @Override public String msdRecord(String pan, String exp, String svc, String dd) {
         if (pan == null || pan.length() < 12 || pan.length() > 19) return null;
         if (!pan.matches("[0-9]+")) return null;
@@ -81,8 +85,7 @@ public final class ProfileMastercard implements CardProfile {
                 Tlv.t(0x9F6B, track),
                 Tlv.t(0x9F65, Profiles.bits(0, pan.length())),
                 Tlv.t(0x9F66, Profiles.bits(ddOff, 4)),
-                Tlv.t(0x9F67, new byte[]{0x02}),
-                Tlv.t(0x9F69, Tlv.t(0x9F6A, new byte[]{0x04}))));
+                Tlv.t(0x9F67, new byte[]{0x02})));
         return Hex.toHex(rec);
     }
 

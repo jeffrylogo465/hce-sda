@@ -2306,8 +2306,8 @@ public class ShadowApduService extends HostApduService {
      * Interface Spec v2.0 Table 4.1 / clause 5 of this change's own
      * brief: 9F6C, 9F62, 9F63, 56 (track 1), 9F64, 9F65, 9F66, 9F6B
      * (track 2), 9F67, in that order - byte-exact, not reordered to this
-     * class's usual tag-number sequence. 9F69/9F6A (the UDOL, naming the
-     * CCC data field as exactly 4 bytes), then 57 and 5F24 (the
+     * class's usual tag-number sequence. No 9F69/9F6A UDOL (FINDING 1 -
+     * see this method's own 9F67 doc below for why): 57 and 5F24 (the
      * self-sufficiency addendum below) are appended after, since the
      * brief's own order list has no slot for them.
      *
@@ -2352,7 +2352,16 @@ public class ShadowApduService extends HostApduService {
                 tlv(0x9F66, hex("1FC0")),
                 tlv(0x9F6B, mcMsdTrack2Buf),
                 tlv(0x9F67, hex("04")),
-                tlv(0x9F69, tlv(0x9F6A, hex("04"))),
+                // FINDING 1: no 9F69 UDOL here. mastercardMsdCcc() used to
+                // build it as tlv(0x9F69, tlv(0x9F6A, {0x04})), which puts
+                // the 0x04 value byte in the TAG slot of a length-1 DOL
+                // entry - "9F69 04 9F6A 01 04" parses as UDOL length 1
+                // (udolLen()==1) plus a dangling 04, not the 4-byte UN this
+                // record's own CCC handler needs. 9F69 is optional on the
+                // card; with it absent the kernel falls back to DF811A
+                // Default UDOL = 9F6A04, exactly the 4-byte UN
+                // mastercardMsdCcc() already assumes (unLen()/unOffset()/
+                // udolLen() each default to 4/0/4 on a missing UDOL).
                 // Self-sufficiency addendum: a kernel reading SFI 1 alone
                 // (dual mode's MSD half, or single-mode MSD) must still
                 // find a PAN and expiry - 57 here is the SAME bytes as
