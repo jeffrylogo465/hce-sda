@@ -11,10 +11,18 @@ import java.util.Locale;
 // The FCI deliberately has no 9F38, so the terminal sends a PDOL-free GPO.
 //
 // LENGTHS: every outer length is the byte count of what it covers, and the label
-// is 12 bytes. The PPSE closes at 6F46 / A534 / BF0C31 / 6118 / 6115 - 70, 52,
-// 49, 24 and 21 bytes of content. It was 6F45 / A533, one short at two levels,
+// is 12 bytes. The PPSE closes at 6F4A / A538 / BF0C35 / 611C / 6115 - 74, 56,
+// 53, 28 and 21 bytes of content. It was 6F45 / A533, one short at two levels,
 // which truncated the final 02 of the Maestro 87 01 02 and made a
 // length-validating kernel drop the field after the directory SELECT.
+//
+// FINDING 3 (C-2 clause 1, second-hand - see this commit's own message):
+// 9F2A 01 02 appended to the main entry (6118->611C, +4 bytes), carrying
+// the same kernel ID mastercardMsdFci() already puts in the FCI - a kernel
+// that cross-checks 9F2A between the two reads a mismatch as a card that
+// does not know its own kernel. NOT added to the Maestro co-entry (6115
+// stays 21 bytes): Maestro is a fixed literal here, not the "aid" box's
+// own AID, and this project's FCI side never serves it a 9F2A either.
 //
 // The GPO comes from Profiles.gpoMastercard, which builds AIP and AFL and nothing
 // else - Kernel 2 does not carry the cryptogram in the GPO.
@@ -27,7 +35,7 @@ import java.util.Locale;
 public final class ProfileMastercard implements CardProfile {
 
     private static final String PPSE =
-            "6F46840E325041592E5359532E4444463031A534BF0C3161184F07A0000000041010500A4D617374657263617264870101"
+            "6F4A840E325041592E5359532E4444463031A538BF0C35611C4F07A0000000041010500A4D6173746572636172648701019F2A0102"
           + "61154F07A000000004306050074D41455354524F870102";
 
     private static final String AID_MAESTRO = "A0000000043060";
