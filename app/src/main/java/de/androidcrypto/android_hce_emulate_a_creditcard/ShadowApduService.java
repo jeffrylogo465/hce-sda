@@ -1972,9 +1972,16 @@ public class ShadowApduService extends HostApduService {
                 tlv(0x8C, hex(dol("cdol1", CDOL1))),
                 tlv(0x8D, hex(dol("cdol2", CDOL2))),
                 tlv(0x8E, hex(isBypass() ? CVMLIST : cvmBox())),
-                tlv(0x9F0D, hex("0000000000")),
+                // FINDING 4: 9F0D/9F0F (IAC-Default / IAC-Online) are now
+                // the real card's own values (SoK Listing 3) instead of
+                // all-zero placeholders - an all-zero IAC-Default/Online
+                // against a non-zero TVR never forces decline/online on
+                // those two action codes, silently relying on IAC-Denial
+                // (9F0E) and the terminal's own TAC alone. 9F0E stays
+                // 0000000000 - the real card's own IAC-Denial is zero too.
+                tlv(0x9F0D, hex("B450840000")),
                 tlv(0x9F0E, hex("0000000000")),
-                tlv(0x9F0F, hex("0000000000")),
+                tlv(0x9F0F, hex("B470848000")),
                 tlv(0x5F28, hex("0840")),
                 tlv(0x57, track2())));
     }
