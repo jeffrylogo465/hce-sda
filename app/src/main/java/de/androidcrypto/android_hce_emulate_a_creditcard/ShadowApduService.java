@@ -1940,17 +1940,18 @@ public class ShadowApduService extends HostApduService {
      * isBypass()'s own doc for why 9F0D/9F0E/9F0F need no equivalent
      * override: they are already unconditional zeros above, toggle or not.
      *
-     * 9F4A (the SDA tag list) is 82: a real Mastercard M/Chip card dump (a
-     * QA reader app's own bundled test-card script, decompiled from its
-     * .NET assembly) carries exactly this value in the record its own AFL
-     * flags for offline data authentication - tag 82 (the AIP) is the only
-     * tag beyond this record's own data that the SDA signature covers.
-     * This record IS that ODA-flagged record (see mastercardGpoFromCard()'s
-     * AFL, entry 1); the key material that would verify the signature - CA
-     * index, issuer cert, the signature itself - is deliberately NOT here.
-     * The same real dump keeps that group in a separate record its AFL
-     * does NOT flag for ODA - see keyChainRecord() below, and
-     * mastercardGpoFromCard()'s AFL entry 2.
+     * NO 9F4A (FINDING 5): a real Mastercard M/Chip card dump (a QA reader
+     * app's own bundled test-card script, decompiled from its .NET
+     * assembly) carries 9F4A=82 in the record its own AFL flags for
+     * offline data authentication, because that dump's own AIP claims
+     * SDA. This project's own AIP_MC (1880, DO NOT TOUCH) claims no SDA -
+     * copying the dump's 9F4A verbatim without its AIP would leave an
+     * SDA tag list on a card that says, in its own AIP, that it cannot do
+     * SDA; a kernel that cross-checks the two can read that as badly
+     * personalised data before it ever reaches signature verification.
+     * keyChainRecord() below (CA index, issuer cert, the SDA signature
+     * itself) stays - it is dead weight with no 9F4A pointing at it, but
+     * harmless, and removing it is not part of this change.
      */
     private byte[] syntheticRecord() {
         String panS = pan();
@@ -1963,12 +1964,21 @@ public class ShadowApduService extends HostApduService {
         return tlv(0x70, cat(
                 tlv(0x9F42, hex("0840")),
                 tlv(0x5F24, hex(expS)),
+                // FINDING 5: 5F25 (application effective date) added
+                // right after 5F24 (expiry) - the real card's own record
+                // (SoK Listing 3) carries both; this record had the
+                // expiry with no effective date at all. 9F4A (AFL-entry
+                // ODA flag) is gone: AIP_MC (1880, DO NOT TOUCH) claims no
+                // SDA, so a 9F4A tag list here pointed at a capability
+                // the card's own AIP says it does not have - a mismatch a
+                // kernel can read as badly personalised data before it
+                // ever gets to checking a signature.
+                tlv(0x5F25, hex("251101")),
                 tlv(0x5A, hex(panS)),
                 tlv(0x5F34, hex(psnS)),
                 h == null ? new byte[0] : tlv(0x5F20, h),
                 tlv(0x9F07, hex("FFC0")),
                 tlv(0x9F08, hex("0002")),
-                tlv(0x9F4A, hex("82")),
                 tlv(0x8C, hex(dol("cdol1", CDOL1))),
                 tlv(0x8D, hex(dol("cdol2", CDOL2))),
                 tlv(0x8E, hex(isBypass() ? CVMLIST : cvmBox())),
@@ -1992,11 +2002,12 @@ public class ShadowApduService extends HostApduService {
      *
      * CA public key index (8F), issuer PK exponent (9F32), issuer PK
      * remainder (92), issuer PK certificate (90), and the SDA signature
-     * itself - Signed Static Application Data (93). This grouping and the
-     * 93/9F4A split come straight from the real Mastercard M/Chip dump
-     * syntheticRecord()'s own doc cites: that card's SDA-flagged record
-     * holds only ordinary card data plus 9F4A, while the key chain and the
-     * signature sit in separate records its AFL does not flag for ODA.
+     * itself - Signed Static Application Data (93). This grouping comes
+     * from the real Mastercard M/Chip dump syntheticRecord()'s own doc
+     * cites, which keeps the key chain and signature in a separate record
+     * its AFL does not flag for ODA - unlike that dump, this project's
+     * own ODA-flagged record (syntheticRecord()) carries no 9F4A pointing
+     * back at this one (FINDING 5: this project's AIP claims no SDA).
      *
      * NO ICC KEY TAGS (9F46/9F47/9F48) HERE ON PURPOSE: those back DDA/CDA,
      * which need a live per-transaction signature (9F4B in GENERATE AC)
