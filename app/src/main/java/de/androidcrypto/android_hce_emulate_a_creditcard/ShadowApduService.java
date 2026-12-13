@@ -2404,19 +2404,19 @@ public class ShadowApduService extends HostApduService {
 
     /**
      * COMPUTE CRYPTOGRAPHIC CHECKSUM for the Mastercard MSD record above -
-     * NOT ccc(), which reads msdRecord()'s own box-driven skeleton
-     * (9F69/9F6A bitmaps, a UDOL) that mastercardMsdRecord() does not use
-     * and was never meant to.
+     * NOT ccc(), which reads msdRecord()'s own box-driven skeleton (a
+     * different profile method entirely) that mastercardMsdRecord() does
+     * not use and was never meant to.
      *
      * Now wired to the real key material: KDCVC3/IVCVC3/IVCVC3_T1, the
      * same boxes and the same block shape (IVCVC3 || UN || ATC, 3DES,
      * low two bytes out) ccc() already uses - this was the "later work"
      * that method's own doc deferred. The UN comes from the CCC command's
-     * own data field: this record's UDOL (9F69{9F6A=04}) names exactly
-     * four bytes, so with no further DOL entries to split on, the whole
-     * field IS the UN - clause 9's "accept >=4 bytes and use the last
-     * four" tolerates a longer field from a terminal that pads one, not a
-     * terminal that interprets the UDOL differently.
+     * own data field, located via unOffset()/unLen()/udolLen() against
+     * mastercardMsdRecord() (FINDING 2) - with no 9F69 UDOL on that record
+     * (FINDING 1), all three default to 4/0/4, so the field must be
+     * exactly 4 bytes and is the UN verbatim; a mismatched length is
+     * refused (SW_MALFORMED), not padded or truncated.
      *
      * PATCHES THE TRACK BUFFERS, DOES NOT JUST RETURN THE CVC3: a kernel
      * that re-reads SFI 1 rec 1 after this (dual mode's own case) has to
@@ -2447,18 +2447,35 @@ public class ShadowApduService extends HostApduService {
             seedMsdTrackBuffers();
         }
 
+        // FINDING 2: the skeleton (mastercardMsdRecord(), now with no 9F69
+        // UDOL per FINDING 1) drives the field width/offset/UN-length via
+        // the same unOffset()/unLen()/udolLen() helpers ccc() already uses
+        // for the generic path, instead of a hardcoded "lc<4, last 4
+        // bytes" literal - a future UDOL change on this record can no
+        // longer desync this method from it the way it desynced before.
+        byte[] rec = mastercardMsdRecord();
+
         int lc = Emv.lcOf(apdu);
-        if (lc < 4) {
-            tap("!! msd: ccc data field is " + lc + "B, need >=4");
-            return SW_MALFORMED;
-        }
         int off = Emv.dataOff(apdu);
-        if (apdu.length < off + lc) {
-            tap("!! msd: ccc data field runs past the APDU");
+        byte[] d = (lc > 0 && apdu.length >= off + lc)
+                ? Arrays.copyOfRange(apdu, off, off + lc)
+                : new byte[0];
+
+        int need = udolLen(rec);
+        if (d.length != need) {
+            tap("!! msd: ccc data field is " + d.length + "B, descriptor asks " + need
+                    + " - refusing, not padding");
             return SW_MALFORMED;
         }
-        byte[] d = Arrays.copyOfRange(apdu, off, off + lc);
-        byte[] un = Arrays.copyOfRange(d, d.length - 4, d.length);
+
+        int uo = unOffset(rec);
+        int unWidth = unLen(rec);
+        if (uo + unWidth > d.length) {
+            tap("!! msd: 9F6A offset " + uo + " len " + unWidth
+                    + " past the " + d.length + "B field");
+            return SW_MALFORMED;
+        }
+        byte[] un = Arrays.copyOfRange(d, uo, uo + unWidth);
 
         String atc = txnAtc();
         byte[] atcB = EmvCrypto.atcField(Integer.parseInt(atc, 16));
