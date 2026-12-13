@@ -262,12 +262,17 @@ public class EmvTest {
         assertEquals(TC, Emv.decideCidP1Driven(0x40, false, false, TC, false, true));
     }
 
+    /**
+     * FINDING 6 - CHANGED (was p1DrivenNeverAnswersArqcWithoutAKey_evenWhenRequestedOutright,
+     * asserting TC): P1 80 (requested == 0x80), no force, no key, now
+     * answers ARQC - matching what the terminal explicitly asked for. A
+     * card answering TC to a terminal that asked for ARQC is an offline
+     * approval the issuer only reverses later, not the online decline a
+     * full walk-through is after; see decideCidP1Driven()'s own doc.
+     */
     @Test
-    public void p1DrivenNeverAnswersArqcWithoutAKey_evenWhenRequestedOutright() {
-        // P1 80 (requested == 0x80), no force, no key: an offline TC still
-        // gets a receipt and a completed protocol; a dummy-key AAC proves
-        // nothing new, and the zero cryptogram cannot verify either way.
-        assertEquals(TC, Emv.decideCidP1Driven(0x80, false, false, TC, false, false));
+    public void p1DrivenAnswersRequestedArqcEvenWithoutAKey() {
+        assertEquals(ARQC, Emv.decideCidP1Driven(0x80, false, false, TC, false, false));
     }
 
     // ------------------------------------------------------------------------ afl
